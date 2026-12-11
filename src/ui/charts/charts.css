@@ -1,0 +1,140 @@
+/*
+  グラフの部品（src/ui/charts/）の色と線。長さの単位は、SVG の viewBox の単位（1/16 rem）である。
+  色は DADS のプリミティブカラーの変数で指定する。
+  - 棒と濃淡：Blue（キーカラー）。全体は薄く、条件を満たす分は濃く、範囲の外はグレー
+  - ホバーの印と、選んだ行：Magenta（地図の塗りに使っていない色）
+*/
+.chart {
+  --chart-all: var(--color-blue-200);
+  --chart-pass: var(--color-blue-900);
+  --chart-off: var(--color-solid-gray-420);
+  --chart-ink: var(--color-solid-gray-800);
+  --chart-muted: var(--color-solid-gray-600);
+  --chart-rule: var(--color-solid-gray-200);
+  --chart-accent: var(--color-magenta-700);
+}
+
+.chart text {
+  fill: var(--chart-muted);
+  font-family: inherit;
+  user-select: none;
+}
+
+.chart-axis line {
+  stroke: var(--chart-muted);
+  stroke-width: 1;
+}
+
+.chart-grid {
+  stroke: var(--chart-rule);
+  stroke-width: 1;
+}
+
+.chart-bar-all {
+  fill: var(--chart-all);
+}
+
+.chart-bar-pass {
+  fill: var(--chart-pass);
+}
+
+.chart-bar-off {
+  fill: var(--chart-off);
+}
+
+.chart-heat-frame {
+  fill: none;
+  stroke: var(--chart-rule);
+  stroke-width: 1;
+}
+
+.chart-heat-all {
+  fill: var(--color-solid-gray-300);
+}
+
+.chart-heat-pass {
+  fill: var(--chart-pass);
+}
+
+.chart-heat-off {
+  fill: var(--color-solid-gray-600);
+}
+
+.chart .chart-empty {
+  fill: var(--chart-muted);
+}
+
+.chart-ref-line line {
+  stroke: var(--chart-ink);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+
+.chart .chart-ref-line text {
+  fill: var(--chart-ink);
+}
+
+.chart-marker {
+  pointer-events: none;
+}
+
+.chart-marker line {
+  stroke: var(--chart-accent);
+  stroke-width: 1;
+}
+
+.chart-marker path {
+  fill: var(--chart-accent);
+}
+
+.chart-marker-ring {
+  fill: none;
+  stroke: var(--chart-accent);
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+/* d3-brush が作る要素。属性で付く既定の色を、ここで上書きする */
+.chart-brush .selection {
+  fill: var(--color-solid-gray-900);
+  fill-opacity: 0.08;
+  stroke: var(--color-solid-gray-900);
+  stroke-width: 1;
+  shape-rendering: auto;
+}
+
+.chart-rank-row {
+  cursor: pointer;
+  outline: none;
+}
+
+.chart-rank-hit {
+  fill: transparent;
+}
+
+.chart-rank-row:hover .chart-rank-hit,
+.chart-rank-row:focus-visible .chart-rank-hit {
+  fill: var(--color-solid-gray-50);
+}
+
+.chart-rank-row:focus-visible .chart-rank-hit {
+  stroke: var(--color-solid-gray-900);
+  stroke-width: 1;
+}
+
+.chart .chart-rank-label {
+  fill: var(--chart-ink);
+}
+
+.chart .chart-rank-selected .chart-rank-label {
+  fill: var(--chart-accent);
+  font-weight: 700;
+}
+
+.chart .chart-rank-value {
+  fill: var(--chart-ink);
+}
+
+.chart .chart-rank-total {
+  fill: var(--chart-muted);
+}

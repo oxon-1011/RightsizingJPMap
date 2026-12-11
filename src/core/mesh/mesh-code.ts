@@ -1,4 +1,4 @@
-// 3次メッシュコード（8桁）と緯度経度の変換（JIS X 0410）。
+// 3次メッシュコード（8桁）、2分の1地域メッシュコード（9桁）と緯度経度の変換（JIS X 0410）。
 // 式は docs/design/map-and-hosting.md の「メッシュコードから四角形を求める式」と同じ。
 
 export type LatLon = { readonly lat: number; readonly lon: number };
@@ -43,4 +43,25 @@ export const latLonToMeshCode = ({ lat, lon }: LatLon): number => {
   const v = Math.floor((b - u) * 8);
   const w = Math.floor(((b - u) * 8 - v) * 10);
   return p * 1_000_000 + u * 10_000 + q * 1_000 + v * 100 + r * 10 + w;
+};
+
+/**
+ * 2分の1地域メッシュ（500m、9桁）のコードから、そのメッシュの範囲を求める。
+ * 9桁めは、3次メッシュを縦横に2等分した区画の番号で、1 が南西、2 が南東、3 が北西、4 が北東である。
+ */
+export const halfMeshCodeToBounds = (code: number): Bounds => {
+  const parent = meshCodeToBounds(Math.floor(code / 10));
+  const m = (code % 10) - 1;
+  const south = parent.south + Math.floor(m / 2) * (MESH3_LAT_SIZE / 2);
+  const west = parent.west + (m % 2) * (MESH3_LON_SIZE / 2);
+  return { south, west, north: south + MESH3_LAT_SIZE / 2, east: west + MESH3_LON_SIZE / 2 };
+};
+
+/** 緯度経度から、その点を含む2分の1地域メッシュ（500m、9桁）のコードを求める */
+export const latLonToHalfMeshCode = (point: LatLon): number => {
+  const parentCode = latLonToMeshCode(point);
+  const parent = meshCodeToBounds(parentCode);
+  const north = point.lat >= parent.south + MESH3_LAT_SIZE / 2 ? 1 : 0;
+  const east = point.lon >= parent.west + MESH3_LON_SIZE / 2 ? 1 : 0;
+  return parentCode * 10 + north * 2 + east + 1;
 };

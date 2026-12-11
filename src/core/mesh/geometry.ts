@@ -12,7 +12,7 @@
 // indices を渡すと、deck.gl は三角形への分割（earcut）も飛ばす。
 // 確かめたのは deck.gl 9.4.1 の solid-polygon-layer.js、polygon-tesselator.js、core の tesselator.js。
 
-import { meshCodeToBounds } from "./mesh-code";
+import { type Bounds, meshCodeToBounds } from "./mesh-code";
 
 /** 1つのメッシュの輪の頂点の数。南西、北西、北東、南東、南西（閉じる点）の5つ */
 export const MESH_RING_VERTEX_COUNT = 5;
@@ -31,14 +31,20 @@ export type MeshGeometry = {
   readonly indices: Uint32Array;
 };
 
-/** メッシュコードの配列から、四角形の頂点を作る。順序は codes と同じ */
-export const buildMeshGeometry = (codes: ArrayLike<number>): MeshGeometry => {
+/**
+ * メッシュコードの配列から、四角形の頂点を作る。順序は codes と同じ。
+ * toBounds は、コードから範囲を求める関数である。省くと3次メッシュ（8桁）として読む。
+ */
+export const buildMeshGeometry = (
+  codes: ArrayLike<number>,
+  toBounds: (code: number) => Bounds = meshCodeToBounds,
+): MeshGeometry => {
   const length = codes.length;
   const startIndices = new Uint32Array(length + 1);
   const positions = new Float64Array(length * MESH_RING_VERTEX_COUNT * 2);
   const indices = new Uint32Array(length * MESH_TRIANGLE_INDEX_COUNT);
   for (let i = 0; i < length; i++) {
-    const { south, west, north, east } = meshCodeToBounds(codes[i] ?? Number.NaN);
+    const { south, west, north, east } = toBounds(codes[i] ?? Number.NaN);
     const start = i * MESH_RING_VERTEX_COUNT;
     startIndices[i] = start;
     positions.set([west, south, west, north, east, north, east, south, west, south], start * 2);

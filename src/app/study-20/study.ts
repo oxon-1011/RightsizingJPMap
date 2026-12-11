@@ -1,0 +1,468 @@
+// 検討ページ（study-20）のストアと、つなぎの手続き。io を呼ぶのは、このファイルだけである。
+// ストアが持つもとの状態は、設定と条件（core の StudyState）、読み込んだメッシュの表と施設である。
+// 集計の結果は、commit の中の1か所で、もとの状態から導く。地図は、commit のたびに描き直す。
+
+import { createStore, type StoreApi } from "zustand/vanilla";
+import type { Rgba } from "../../core/classify/color";
+import { hex } from "../../core/classify/color";
+import { DATA_FILES } from "../../core/data/schema";
+import { buildMeshGeometry, type MeshGeometry } from "../../core/mesh/geometry";
+import {
+  halfMeshCodeToBounds,
+  latLonToHalfMeshCode,
+  latLonToMeshCode,
+  meshCodeToBounds,
+} from "../../core/mesh/mesh-code";
+import { err, ok, type Result } from "../../core/result";
+import { meshFillColors } from "../../core/study-20/colors";
+import {
+  type CrossfilterResult,
+  crossfilter,
+  type MeshData,
+  meshDataOf,
+} from "../../core/study-20/crossfilter";
+import {
+  type FacilityKind,
+  type MeshSize,
+  parseStudy20Manifest,
+  STUDY20_MANIFEST_FILE,
+  STUDY20_REGION,
+  type Study20Manifest,
+  study20DataUrl,
+} from "../../core/study-20/data";
+import {
+  type Facility,
+  facilitiesFromRows,
+  meshTableFromColumns,
+} from "../../core/study-20/mesh-table";
+import {
+  createTableSql,
+  EMPTY_NEAREST_SQL,
+  FACILITIES_SQL,
+  meshTableSql,
+} from "../../core/study-20/sql";
+import {
+  fitToData,
+  INITIAL_STATE,
+  type Settings,
+  type StudyState,
+  toggleFacility,
+  withGeo,
+} from "../../core/study-20/state";
+import { columnOf, VARS, type VarKey } from "../../core/study-20/vars";
+import { fetchBytes } from "../../io/bytes";
+import { type DuckDb, query, registerFile, startDuckDb } from "../../io/duckdb";
+import {
+  BASEMAP_STYLE_FILE,
+  type MapHandle,
+  type MapPointerEvent,
+  startMap,
+  stopMap,
+  watchPointer,
+} from "../../io/map";
+import { fetchJson, queryColumns } from "../../io/study-data";
+import {
+  keepExtentOnResize,
+  lockNorthUp,
+  STUDY_FACILITY_LAYER_ID,
+  setStudyLayers,
+  watchBoxSelect,
+  watchFacilityClick,
+} from "../../io/study-map";
+import { appBaseUrl, baseDataUrl, publicFileUrl } from "../data-url";
+import { ATTRIBUTION_DETAILS_URL } from "../links";
+
+export type LoadStatus =
+  | { readonly kind: "loading" }
+  | { readonly kind: "ready" }
+  | { readonly kind: "error"; readonly message: string };
+
+export type StudyStoreState = {
+  readonly status: LoadStatus;
+  /** 設定と条件 */
+  readonly state: StudyState;
+  readonly manifest: Study20Manifest | null;
+  readonly facilities: readonly Facility[];
+  /** 読み込んだメッシュの表。loaded は、その表を作ったときの年とメッシュの大きさ */
+  readonly data: MeshData | null;
+  readonly loaded: { readonly year: number; readonly meshSize: MeshSize } | null;
+  /** 設定を変えて、メッシュの表を作り直している間は true */
+  readonly busy: boolean;
+  /** data、条件、設定から導いた集計の結果 */
+  readonly result: CrossfilterResult | null;
+  /** 「範囲で選ぶ」を押している間は true。地図の通常のドラッグが、矩形の選択になる */
+  readonly boxMode: boolean;
+};
+
+/** ポインタの下のもの。動かすたびに変わるので、集計のストアと分ける */
+export type StudyHoverState = {
+  /** メッシュの表の添字。なければ -1 */
+  readonly mesh: number;
+  /** 施設の番号。なければ null */
+  readonly facility: number | null;
+};
+
+const MESH_LAYER_ID = "study-mesh";
+const MESH_OPACITY = 0.8;
+/** 施設の点の色。DADS の SolidGray の 900 */
+const FACILITY_COLOR: Rgba = hex("#1a1a1a");
+/** 選んだ施設と矩形の色。DADS の Magenta の 700（地図の塗りに使っていない色） */
+const ACCENT_COLOR: Rgba = hex("#c000c0");
+
+const describe = (error: { readonly kind: string; readonly message?: string }): string =>
+  error.message === undefined ? error.kind : `${error.kind}: ${error.message}`;
+
+/** 集計に効く設定。これが変わらなければ、集計をやり直さない */
+const sameOptions = (a: Settings, b: Settings): boolean =>
+  a.scatterX === b.scatterX &&
+  a.scatterY === b.scatterY &&
+  a.weightByPop === b.weightByPop &&
+  a.thresholdMin === b.thresholdMin;
+
+export type Study = {
+  readonly store: StoreApi<StudyStoreState>;
+  readonly hover: StoreApi<StudyHoverState>;
+  /** DuckDB を起動し、目録とデータを読む */
+  readonly boot: () => Promise<void>;
+  /** 設定と条件を変える。年、メッシュの大きさ、施設の種類が変われば、メッシュの表を作り直す */
+  readonly update: (change: (state: StudyState) => StudyState) => void;
+  readonly setBoxMode: (on: boolean) => void;
+  /** グラフの側から、ポインタを置いている施設を知らせる */
+  readonly setHoverFacility: (facility: number | null) => void;
+  readonly attachMap: (container: HTMLElement) => Promise<void>;
+  readonly detachMap: () => void;
+};
+
+export const createStudy = (): Study => {
+  const store = createStore<StudyStoreState>(() => ({
+    status: { kind: "loading" },
+    state: INITIAL_STATE,
+    manifest: null,
+    facilities: [],
+    data: null,
+    loaded: null,
+    busy: false,
+    result: null,
+    boxMode: false,
+  }));
+  const hover = createStore<StudyHoverState>(() => ({ mesh: -1, facility: null }));
+
+  let duck: DuckDb | null = null;
+  let map: MapHandle | null = null;
+  let mapGeneration = 0;
+  let unwatchMap: readonly (() => void)[] = [];
+  /** DuckDB に登録したファイルと、いま表にしている組 */
+  const registered = new Set<string>();
+  let tables: { meshSize: MeshSize; facilityKind: FacilityKind } | null = null;
+  /** メッシュの形と、コードから添字への対応。メッシュコードの配列が変わったときだけ作り直す */
+  let shape: {
+    code: Uint32Array;
+    meshSize: MeshSize;
+    geometry: MeshGeometry;
+    index: Map<number, number>;
+  } | null = null;
+  /** 地図の色。集計の結果か、塗る変数が変わったときだけ作り直す */
+  let fill: { result: CrossfilterResult; colorBy: VarKey; colors: Uint8Array; key: number } | null =
+    null;
+  let points: { facilities: readonly Facility[]; positions: Float64Array } | null = null;
+
+  const fail = (message: string): void => {
+    store.setState({ status: { kind: "error", message }, busy: false });
+  };
+
+  const draw = (): void => {
+    const { data, result, loaded, state, facilities } = store.getState();
+    if (map === null || data === null || result === null || loaded === null) return;
+    const { table } = data;
+    // 年を変えても、メッシュの集合は変わらない（sql.ts の meshTableSql）。形と索引は、大きさが変わったときだけ作り直す
+    if (
+      shape === null ||
+      shape.meshSize !== loaded.meshSize ||
+      shape.code.length !== table.code.length
+    ) {
+      const index = new Map<number, number>();
+      table.code.forEach((code, i) => {
+        index.set(code, i);
+      });
+      shape = {
+        code: table.code,
+        meshSize: loaded.meshSize,
+        geometry: buildMeshGeometry(
+          table.code,
+          loaded.meshSize === "500m" ? halfMeshCodeToBounds : meshCodeToBounds,
+        ),
+        index,
+      };
+    }
+    const { colorBy } = state.settings;
+    if (fill === null || fill.result !== result || fill.colorBy !== colorBy) {
+      fill = {
+        result,
+        colorBy,
+        colors: meshFillColors(columnOf(table, colorBy), VARS[colorBy].classification, result.fail),
+        key: (fill?.key ?? 0) + 1,
+      };
+    }
+    if (points === null || points.facilities !== facilities) {
+      points = {
+        facilities,
+        positions: Float64Array.from(facilities.flatMap((f) => [f.lon, f.lat])),
+      };
+    }
+    const drawn = setStudyLayers(map, {
+      mesh: {
+        id: MESH_LAYER_ID,
+        geometry: shape.geometry,
+        fillColors: fill.colors,
+        colorKey: String(fill.key),
+        visible: true,
+      },
+      meshOpacity: MESH_OPACITY,
+      facilities: {
+        positions: points.positions,
+        selected: state.clauses.facilities ?? [],
+        hovered: hover.getState().facility,
+      },
+      box: state.clauses.geo,
+      colors: { facility: FACILITY_COLOR, accent: ACCENT_COLOR },
+    });
+    if (!drawn.ok) fail(`地図を描けなかった（${describe(drawn.error)}）`);
+  };
+
+  /**
+   * ストアを書き換える。状態を読み込んだ表に合わせ（時間の値がなければ、時間に頼る条件と塗りを外す）、
+   * 集計のもとが変わっていれば、集計をやり直す。そのあと地図を描き直す。
+   */
+  const commit = (patch: Partial<StudyStoreState>): void => {
+    const prev = store.getState();
+    const merged = { ...prev, ...patch };
+    const next =
+      merged.data === null ? merged : { ...merged, state: fitToData(merged.state, merged.data) };
+    const stale =
+      next.data !== prev.data ||
+      next.facilities !== prev.facilities ||
+      next.state.clauses !== prev.state.clauses ||
+      !sameOptions(next.state.settings, prev.state.settings);
+    const { settings, clauses } = next.state;
+    const result =
+      next.data === null
+        ? null
+        : stale || prev.result === null
+          ? crossfilter(next.data, clauses, {
+              scatterX: settings.scatterX,
+              scatterY: settings.scatterY,
+              weightByPop: settings.weightByPop,
+              thresholdMin: settings.thresholdMin,
+              facilityCount: next.facilities.length,
+            })
+          : prev.result;
+    store.setState({ ...next, result }, true);
+    draw();
+  };
+
+  /** ファイルを取得して DuckDB に登録する。登録済みなら何もしない */
+  const register = async (db: DuckDb, file: string): Promise<Result<void, string>> => {
+    if (registered.has(file)) return ok(undefined);
+    const bytes = await fetchBytes(study20DataUrl(appBaseUrl(), file));
+    if (!bytes.ok) return err(`${file} を読めなかった（${describe(bytes.error)}）`);
+    const added = await registerFile(db, file, bytes.value);
+    if (!added.ok) return err(`${file} を登録できなかった（${describe(added.error)}）`);
+    registered.add(file);
+    return ok(undefined);
+  };
+
+  /** 選んだメッシュの大きさと施設の種類のファイルを読み、4つの表を作り、施設の表を読む */
+  const loadTables = async (
+    db: DuckDb,
+    manifest: Study20Manifest,
+    { meshSize, facilityKind }: Settings,
+  ): Promise<Result<readonly Facility[], string>> => {
+    const mesh = manifest.meshes.find((m) => m.meshSize === meshSize);
+    const facility = manifest.facilities.find((f) => f.facilityKind === facilityKind);
+    const link = manifest.links.find(
+      (l) => l.meshSize === meshSize && l.facilityKind === facilityKind,
+    );
+    if (mesh === undefined || facility === undefined) {
+      return err("目録に、選んだメッシュの大きさか施設の種類のファイルがない");
+    }
+    const sources = [
+      ["mesh", mesh.meshFile],
+      ["mesh_pop", mesh.popFile],
+      ["facilities", facility.siteFile],
+      ...(link === undefined ? [] : [["nearest", link.nearestFile] as const]),
+    ] as const;
+    const fetched = await Promise.all(sources.map(([, file]) => register(db, file)));
+    const failed = fetched.find((r) => !r.ok);
+    if (failed !== undefined && !failed.ok) return failed;
+    const statements = [
+      ...sources.map(([table, file]) => createTableSql(table, file)),
+      // リンクテーブルのない組では、空の表を置く。時間、距離、最寄りの施設は値なしになる（D36）
+      ...(link === undefined ? [EMPTY_NEAREST_SQL] : []),
+    ];
+    for (const sql of statements) {
+      const created = await query(db, sql);
+      if (!created.ok) return err(`表を作れなかった（${describe(created.error)}）`);
+    }
+    const rows = await query(db, FACILITIES_SQL);
+    if (!rows.ok) return err(`施設の表を読めなかった（${describe(rows.error)}）`);
+    const { columns, numRows } = rows.value;
+    return facilitiesFromRows(
+      Array.from({ length: numRows }, (_, i) =>
+        Object.fromEntries(columns.map((column) => [column.name, column.values[i] ?? null])),
+      ),
+    );
+  };
+
+  /** いまの設定で、メッシュの表を作り直す */
+  const rebuildOnce = async (): Promise<void> => {
+    const { manifest, state } = store.getState();
+    if (duck === null || manifest === null) return;
+    const { settings } = state;
+    let { facilities } = store.getState();
+    if (
+      tables === null ||
+      tables.meshSize !== settings.meshSize ||
+      tables.facilityKind !== settings.facilityKind
+    ) {
+      const loaded = await loadTables(duck, manifest, settings);
+      if (!loaded.ok) return fail(loaded.error);
+      tables = { meshSize: settings.meshSize, facilityKind: settings.facilityKind };
+      facilities = loaded.value;
+    }
+    const columns = await queryColumns(duck, meshTableSql(settings.year));
+    if (!columns.ok) return fail(`メッシュの表を作れなかった（${describe(columns.error)}）`);
+    const table = meshTableFromColumns(columns.value.numRows, columns.value.columns);
+    if (!table.ok) return fail(`メッシュの表の形が違う（${table.error}）`);
+    // 待っている間に、メッシュの大きさか施設の種類が変わっていたら、この結果は使わない。
+    // 古い表に合わせて、いまの条件を外してしまうからである。次の作り直しが、すぐあとに流れる。
+    // 年だけが変わったときは、メッシュの集合が同じなので、途中の年もそのまま映す
+    const now = store.getState().state.settings;
+    if (now.meshSize !== settings.meshSize || now.facilityKind !== settings.facilityKind) return;
+    commit({
+      status: { kind: "ready" },
+      data: meshDataOf(table.value),
+      facilities,
+      loaded: { year: settings.year, meshSize: settings.meshSize },
+    });
+  };
+
+  // 作り直しは1つずつ流す。DuckDB の表は1組だけなので、重ねて流すと別の設定の表を読んでしまう。
+  // 流している間に設定がまた変わったら、終わったあとにもう1回だけ、いちばん新しい設定で流す
+  let rebuildPending = false;
+  let rebuilding = false;
+  const rebuild = async (): Promise<void> => {
+    rebuildPending = true;
+    if (rebuilding) return;
+    rebuilding = true;
+    store.setState({ busy: true });
+    while (rebuildPending) {
+      rebuildPending = false;
+      await rebuildOnce();
+    }
+    rebuilding = false;
+    store.setState({ busy: false });
+  };
+
+  const boot = async (): Promise<void> => {
+    const [started, json] = await Promise.all([
+      startDuckDb(),
+      fetchJson(study20DataUrl(appBaseUrl(), STUDY20_MANIFEST_FILE)),
+    ]);
+    if (!started.ok) return fail(`DuckDB を起動できなかった（${describe(started.error)}）`);
+    if (!json.ok) return fail(`データの目録を読めなかった（${describe(json.error)}）`);
+    const manifest = parseStudy20Manifest(json.value);
+    if (!manifest.ok) return fail(`データの目録の形が違う（${manifest.error}）`);
+    duck = started.value;
+    store.setState({ manifest: manifest.value });
+    await rebuild();
+  };
+
+  const update = (change: (state: StudyState) => StudyState): void => {
+    const prev = store.getState().state;
+    const next = change(prev);
+    if (next === prev) return;
+    commit({ state: next });
+    const a = prev.settings;
+    const b = next.settings;
+    if (a.year !== b.year || a.meshSize !== b.meshSize || a.facilityKind !== b.facilityKind) {
+      void rebuild();
+    }
+  };
+
+  const onPointer = (event: MapPointerEvent): void => {
+    const prev = hover.getState();
+    if (event.kind === "leave") {
+      if (prev.mesh !== -1 || prev.facility !== null) hover.setState({ mesh: -1, facility: null });
+      return;
+    }
+    const { lon, lat, feature } = event.hit;
+    const code =
+      shape === null
+        ? null
+        : shape.meshSize === "500m"
+          ? latLonToHalfMeshCode({ lat, lon })
+          : latLonToMeshCode({ lat, lon });
+    const mesh = code === null ? -1 : (shape?.index.get(code) ?? -1);
+    const facility = feature?.layerId === STUDY_FACILITY_LAYER_ID ? feature.index : null;
+    if (mesh !== prev.mesh || facility !== prev.facility) hover.setState({ mesh, facility });
+  };
+
+  // ポインタを置いた施設の点を大きくするために、施設が変わったら描き直す
+  hover.subscribe((next, prev) => {
+    if (next.facility !== prev.facility) draw();
+  });
+
+  const detachMap = (): void => {
+    mapGeneration++;
+    for (const unwatch of unwatchMap) unwatch();
+    unwatchMap = [];
+    if (map !== null) stopMap(map);
+    map = null;
+  };
+
+  const attachMap = async (container: HTMLElement): Promise<void> => {
+    detachMap();
+    const generation = mapGeneration;
+    const started = await startMap({
+      container,
+      styleUrl: publicFileUrl(BASEMAP_STYLE_FILE),
+      adminTilesUrl: baseDataUrl(DATA_FILES.adminTiles),
+      bounds: STUDY20_REGION.bounds,
+      attributionDetailsUrl: ATTRIBUTION_DETAILS_URL,
+      positionHashName: null,
+    });
+    if (!started.ok) return fail(`地図を作れなかった（${describe(started.error)}）`);
+    if (generation !== mapGeneration) {
+      // 作っているあいだに片付けられた（React の StrictMode で2回つないだときなど）
+      stopMap(started.value);
+      return;
+    }
+    map = started.value;
+    const isBoxMode = (): boolean => store.getState().boxMode;
+    lockNorthUp(map);
+    unwatchMap = [
+      keepExtentOnResize(map),
+      watchPointer(map, onPointer),
+      watchFacilityClick(map, isBoxMode, (idx) =>
+        update((s) => ({ ...s, clauses: toggleFacility(s.clauses, idx) })),
+      ),
+      watchBoxSelect(map, isBoxMode, (geo) =>
+        update((s) => ({ ...s, clauses: withGeo(s.clauses, geo) })),
+      ),
+    ];
+    draw();
+  };
+
+  return {
+    store,
+    hover,
+    boot,
+    update,
+    setBoxMode: (on) => store.setState({ boxMode: on }),
+    setHoverFacility: (facility) => {
+      if (hover.getState().facility !== facility) hover.setState({ facility });
+    },
+    attachMap,
+    detachMap,
+  };
+};

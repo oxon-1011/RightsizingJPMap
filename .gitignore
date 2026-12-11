@@ -8,6 +8,9 @@ coverage/
 pipeline/.cache/
 # ワークツリーに張るシンボリックリンクも無視するよう、末尾に / を付けない
 pipeline/out
+pipeline/study-20/out
+# もとの表の名前（公開しない）
+pipeline/study-20/tables.env
 
 # Vitest のブラウザモードが書き出すもの
 __screenshots__/

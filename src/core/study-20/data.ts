@@ -1,0 +1,116 @@
+// 検討ページ（study-20）のデータの置き場所と、目録（manifest.json）の形。
+// ベースデータ（src/core/data/schema.ts の DATA_VERSION）とは別の版を持つ。
+// リンクテーブルは 500m と医療機関が届くたびに書き出し直すので、ベースデータの版を巻き込まないためである。
+
+import { err, ok, type Result } from "../result";
+
+/** 検討ページのデータの版。GitHub Release の名前は study-20-<版> */
+export const STUDY20_DATA_VERSION = "v1";
+
+/** データの置き場の、アプリの base からの相対パス。末尾は / */
+export const STUDY20_DATA_DIR = `data/study-20/${STUDY20_DATA_VERSION}/`;
+
+export const STUDY20_MANIFEST_FILE = "manifest.json";
+
+/** 対象の地域。ほかの都道府県のページを作るときは、ここと書き出しの設定（pipeline/study-20/export.sh）を替える */
+export const STUDY20_REGION = {
+  prefCode: 20,
+  name: "長野県",
+  /** 最初に映す範囲。西、南、東、北 */
+  bounds: [137.25, 35.15, 138.8, 37.05],
+} as const;
+
+export const MESH_SIZES = ["1km", "500m"] as const;
+export type MeshSize = (typeof MESH_SIZES)[number];
+
+export const FACILITY_KINDS = ["fire"] as const;
+export type FacilityKind = (typeof FACILITY_KINDS)[number];
+
+/** 目録。何のファイルがあるかを、ページはここから知る */
+export type Study20Manifest = {
+  readonly exportedAt: string;
+  readonly meshes: readonly {
+    readonly meshSize: MeshSize;
+    readonly meshFile: string;
+    readonly popFile: string;
+  }[];
+  /** 施設の種類ごとの、拠点（同じ座標の施設をまとめたもの）の表。ページが読むのはこれである */
+  readonly facilities: readonly {
+    readonly facilityKind: FacilityKind;
+    readonly siteFile: string;
+  }[];
+  /** メッシュの大きさと施設の種類の組ごとの、リンクテーブル。ない組は、時間を出せない */
+  readonly links: readonly {
+    readonly meshSize: MeshSize;
+    readonly facilityKind: FacilityKind;
+    /** 順位 1 の行だけの表。ページが読むのはこれである（D36） */
+    readonly nearestFile: string;
+    readonly roadNetwork: string;
+  }[];
+};
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isMeshSize = (value: unknown): value is MeshSize => MESH_SIZES.some((size) => size === value);
+
+const isFacilityKind = (value: unknown): value is FacilityKind =>
+  FACILITY_KINDS.some((kind) => kind === value);
+
+/** データのファイルの名前。置き場の直下のファイルだけを受け付ける */
+const isFileName = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-z0-9_]+\.parquet$/.test(value);
+
+/** JSON として読んだ目録を検査して、型を付ける。形が違えば、どこが違うかを返す */
+export const parseStudy20Manifest = (value: unknown): Result<Study20Manifest, string> => {
+  if (!isRecord(value)) return err("manifest がオブジェクトでない");
+  const { exported_at: exportedAt, meshes, facilities, links } = value;
+  if (typeof exportedAt !== "string") return err("exported_at が文字列でない");
+  if (!Array.isArray(meshes) || !Array.isArray(facilities) || !Array.isArray(links)) {
+    return err("meshes、facilities、links のどれかが配列でない");
+  }
+  const outMeshes: Study20Manifest["meshes"][number][] = [];
+  for (const m of meshes) {
+    if (!isRecord(m)) return err("meshes の要素がオブジェクトでない");
+    const { mesh_size: meshSize, mesh_file: meshFile, pop_file: popFile } = m;
+    if (!isMeshSize(meshSize)) return err("meshes の mesh_size が違う");
+    if (!isFileName(meshFile) || !isFileName(popFile)) {
+      return err("meshes のファイルの名前が違う");
+    }
+    outMeshes.push({ meshSize, meshFile, popFile });
+  }
+  const outFacilities: Study20Manifest["facilities"][number][] = [];
+  for (const f of facilities) {
+    if (!isRecord(f)) return err("facilities の要素がオブジェクトでない");
+    const { facility_kind: facilityKind, site_file: siteFile } = f;
+    if (!isFacilityKind(facilityKind) || !isFileName(siteFile)) {
+      return err("facilities の facility_kind か site_file が違う");
+    }
+    outFacilities.push({ facilityKind, siteFile });
+  }
+  const outLinks: Study20Manifest["links"][number][] = [];
+  for (const l of links) {
+    if (!isRecord(l)) return err("links の要素がオブジェクトでない");
+    const {
+      mesh_size: meshSize,
+      facility_kind: facilityKind,
+      nearest_file: nearestFile,
+      road_network: roadNetwork,
+    } = l;
+    if (!isMeshSize(meshSize) || !isFacilityKind(facilityKind)) {
+      return err("links の mesh_size か facility_kind が違う");
+    }
+    if (!isFileName(nearestFile) || typeof roadNetwork !== "string") {
+      return err("links の nearest_file か road_network が違う");
+    }
+    outLinks.push({ meshSize, facilityKind, nearestFile, roadNetwork });
+  }
+  return ok({ exportedAt, meshes: outMeshes, facilities: outFacilities, links: outLinks });
+};
+
+/**
+ * 検討ページのデータの URL を組み立てる。
+ * appBase はアプリの base（vite.config.ts の base）を絶対 URL にしたものである。
+ */
+export const study20DataUrl = (appBase: string, file: string): string =>
+  `${appBase.endsWith("/") ? appBase : `${appBase}/`}${STUDY20_DATA_DIR}${file}`;

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
@@ -8,6 +9,15 @@ import { servePipelineData } from "./tools/serve-data";
 export default defineConfig({
   // GitHub Pages のプロジェクトサイト（https://oxon-1011.github.io/RightsizingJPMap/）で配信する
   base: "/RightsizingJPMap/",
+  build: {
+    rollupOptions: {
+      // 入り口は2つ。検討ページ（study-20/）は、ルーターを入れずに HTML ごと分ける
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        "study-20": fileURLToPath(new URL("./study-20/index.html", import.meta.url)),
+      },
+    },
+  },
   plugins: [
     react(),
     babel({ presets: [reactCompilerPreset()] }),

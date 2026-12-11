@@ -1,0 +1,19 @@
+/*
+  検討ページ（study-20）の枠。動画やスライドのように、16:9 の枠の中身を、窓の大きさに合わせて丸ごと拡大、縮小する。
+  枠は 100rem × 56.25rem で、1rem を「窓に収まる 16:9 の枠の幅の 1/100」にする。
+  部品の長さは rem（Tailwind と DADS のユーティリティ）で書いてあるので、文字も余白も同じ比で変わる。
+  このファイルは、検討ページの入り口（src/study-20.tsx）だけが読む。
+*/
+html {
+  font-size: min(1vw, calc(100vh / 56.25));
+}
+
+.study-stage {
+  width: 100rem;
+  height: 56.25rem;
+}
+
+/* 矩形を選んでいる間は、地図の上のカーソルを十字にする */
+.study-map-box .maplibregl-canvas-container.maplibregl-interactive {
+  cursor: crosshair;
+}
