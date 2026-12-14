@@ -1,13 +1,21 @@
-// 左の列。タイトル、設定（年、メッシュの大きさ、しきい値、グラフの縦軸）、いまの条件の一覧、例のボタンを置く。
+// 左の列。タイトル、設定（年、メッシュの大きさ、施設の種類、しきい値、グラフの縦軸）、いまの条件の一覧、例のボタンを置く。
 
 import type { ReactNode } from "react";
 import { study, useStudyStore } from "../../app/study-20/instance";
 import { NO_CLAUSES } from "../../core/study-20/crossfilter";
-import { MESH_SIZES, STUDY20_REGION } from "../../core/study-20/data";
+import {
+  FACILITY_KIND_LABELS,
+  FACILITY_KIND_NOUNS,
+  FACILITY_KINDS,
+  hasLink,
+  MESH_SIZES,
+  STUDY20_REGION,
+} from "../../core/study-20/data";
 import { YEARS } from "../../core/study-20/sql";
 import {
   clauseItems,
   EXAMPLES,
+  exampleFacilityKind,
   exampleUsesTime,
   type Settings,
   THRESHOLDS_MIN,
@@ -37,6 +45,7 @@ export const SettingsPanel = () => {
   const state = useStudyStore((s) => s.state);
   const facilities = useStudyStore((s) => s.facilities);
   const data = useStudyStore((s) => s.data);
+  const manifest = useStudyStore((s) => s.manifest);
   const busy = useStudyStore((s) => s.busy);
   const { settings } = state;
   const items = clauseItems(state, facilities);
@@ -47,7 +56,8 @@ export const SettingsPanel = () => {
       <header className="flex flex-col gap-1">
         <h1 className="text-std-20B-150 text-solid-gray-900">到達時間と人口の検討</h1>
         <p className="text-dns-14N-130 text-solid-gray-600">
-          {STUDY20_REGION.name}、消防の施設（{facilities.length} か所）
+          {STUDY20_REGION.name}、{FACILITY_KIND_NOUNS[settings.facilityKind]}（{facilities.length}{" "}
+          か所）
         </p>
       </header>
 
@@ -85,9 +95,24 @@ export const SettingsPanel = () => {
             </Radio>
           ))}
         </div>
+      </Field>
+
+      <Field label="時間を見る施設">
+        <div className="flex gap-4">
+          {FACILITY_KINDS.map((kind) => (
+            <Radio
+              key={kind}
+              name="facility-kind"
+              checked={settings.facilityKind === kind}
+              onChange={() => set({ facilityKind: kind })}
+            >
+              {FACILITY_KIND_LABELS[kind]}
+            </Radio>
+          ))}
+        </div>
         {noTime && (
           <p className="text-dns-14N-130 text-solid-gray-600">
-            この大きさでは、到達時間のデータがまだない。人口だけを表示している。
+            このメッシュの大きさと施設の組では、到達時間のデータがまだない。人口だけを表示している。
           </p>
         )}
       </Field>
@@ -175,7 +200,11 @@ export const SettingsPanel = () => {
               <button
                 type="button"
                 className="w-full rounded-4 border border-solid-gray-420 px-2 py-1 text-left text-dns-14N-130 text-solid-gray-800 hover:bg-solid-gray-50 focus-visible:outline-2 focus-visible:outline-black disabled:border-solid-gray-200 disabled:text-solid-gray-420 disabled:hover:bg-white"
-                disabled={noTime && exampleUsesTime(example)}
+                disabled={
+                  exampleUsesTime(example) &&
+                  manifest !== null &&
+                  !hasLink(manifest, settings.meshSize, exampleFacilityKind(example, settings))
+                }
                 onClick={() => study.update((s) => withExample(s, example))}
               >
                 {example.label}

@@ -1,12 +1,12 @@
 -- 生成物の検査。条件を満たさない行があれば、error() で止める。
+-- リンクテーブルと最寄りの表は、組ごとに check_links.sql で検査する。
 
 CREATE MACRO must(ok, message) AS CASE WHEN ok THEN 'ok: ' || message ELSE error('検査に失敗：' || message) END;
 CREATE MACRO out_file(name) AS getvariable('out_dir') || '/' || name;
 
 CREATE VIEW facilities AS FROM read_parquet(out_file('facilities_fire.parquet'));
 CREATE VIEW sites AS FROM read_parquet(out_file('sites_fire.parquet'));
-CREATE VIEW links AS FROM read_parquet(out_file('links_fire_1km.parquet'));
-CREATE VIEW nearest AS FROM read_parquet(out_file('nearest_fire_1km.parquet'));
+CREATE VIEW hospitals AS FROM read_parquet(out_file('facilities_medical.parquet'));
 CREATE VIEW mesh_1km AS FROM read_parquet(out_file('mesh_1km.parquet'));
 CREATE VIEW mesh_500m AS FROM read_parquet(out_file('mesh_500m.parquet'));
 CREATE VIEW pop_1km AS FROM read_parquet(out_file('mesh_pop_1km.parquet'));
@@ -46,22 +46,18 @@ SELECT must((SELECT count(*) = 0 FROM sites s JOIN (
             '拠点の救急車の台数は、拠点ごとに、施設の合計と一致する（分からない施設があれば、分からない）');
 SELECT must((SELECT count(*) = 0 FROM sites WHERE (station_name IS NULL) <> (facility_kind = 'hq')),
             '署の名前がない拠点は、消防本部だけの拠点である');
--- 同じ拠点の施設は、どのメッシュへの時間も同じである（まとめてよいことの確かめ）
-SELECT must((SELECT count(*) = 0 FROM (
-               SELECT l.mesh_code, f.site_idx FROM links l JOIN facilities f USING (facility_idx)
-               GROUP BY 1, 2 HAVING min(l.time_sec) <> max(l.time_sec)
-             )),
-            '同じ拠点の施設は、どのメッシュへの時間も同じである');
+-- 病院。座標がどれも違うので、拠点にまとめない（site_idx は facility_idx と同じ）
+SELECT must((SELECT count(*) = count(DISTINCT facility_idx) AND min(facility_idx) = 0
+                    AND max(facility_idx) = count(*) - 1 AND count(*) FILTER (site_idx <> facility_idx) = 0 FROM hospitals),
+            '病院の番号は 0 からの連番で、重複がなく、拠点の番号と同じである');
+SELECT must((SELECT count(*) = 0 FROM hospitals WHERE lat IS NULL OR lon IS NULL OR facility_name IS NULL OR as_of_date IS NULL),
+            '病院に座標、名前、基準日がある');
+SELECT must((SELECT count(*) = count(DISTINCT (lat, lon)) AND count(*) = count(DISTINCT facility_id) FROM hospitals),
+            '病院の座標と ID に重複がない');
 SELECT must((SELECT count(*) = count(DISTINCT mesh_code) FROM mesh_1km), '1km のメッシュコードに重複がない');
 SELECT must((SELECT count(*) = count(DISTINCT mesh_code) FROM mesh_500m), '500m のメッシュコードに重複がない');
 SELECT must((SELECT min(mesh_code) >= 10000000 AND max(mesh_code) <= 99999999 FROM mesh_1km), '1km のメッシュコードは8桁');
 SELECT must((SELECT min(mesh_code) >= 100000000 AND max(mesh_code) <= 999999999 FROM mesh_500m), '500m のメッシュコードは9桁');
-SELECT must((SELECT count(*) = 0 FROM links WHERE time_sec IS NULL OR time_sec <= 0 OR distance_km IS NULL),
-            'リンクの時間と距離に欠けがなく、時間は正');
-SELECT must((SELECT count(*) = (SELECT count(*) FROM mesh_1km) * (SELECT count(*) FROM facilities) FROM links),
-            'リンクは、メッシュと施設のすべての組を持つ');
-SELECT must((SELECT count(*) = count(DISTINCT (mesh_code, facility_idx)) FROM links),
-            'リンクのメッシュと施設の組に重複がない');
 SELECT must((SELECT count(*) = count(DISTINCT (mesh_code, "year")) FROM pop_1km)
             AND (SELECT count(*) = count(DISTINCT (mesh_code, "year")) FROM pop_500m),
             '人口のメッシュと年の組に重複がない');
@@ -71,22 +67,6 @@ SELECT must((SELECT count(DISTINCT "year") = 11 AND min("year") = 2020 AND max("
 SELECT must((SELECT count(*) = 0 FROM pop_1km p ANTI JOIN mesh_1km m USING (mesh_code))
             AND (SELECT count(*) = 0 FROM pop_500m p ANTI JOIN mesh_500m m USING (mesh_code)),
             '人口のメッシュは、メッシュの表にある');
-SELECT must((SELECT count(*) = 0 FROM (SELECT mesh_code FROM links GROUP BY 1 HAVING count(*) FILTER ("rank" = 1) <> 1)),
-            'どのメッシュにも、順位 1 の行がちょうど1つある');
-SELECT must((SELECT count(*) = 0 FROM (
-               SELECT mesh_code, min(time_sec) AS t, min(time_sec) FILTER ("rank" = 1) AS t1 FROM links GROUP BY 1
-             ) WHERE t <> t1),
-            '順位 1 の行の時間は、そのメッシュの最小の時間である');
-SELECT must((SELECT count(*) = (SELECT count(*) FROM mesh_1km) AND count(*) = count(DISTINCT mesh_code) FROM nearest),
-            '順位 1 だけの表は、メッシュごとにちょうど1行ある');
-SELECT must((SELECT count(*) = (SELECT count(*) FROM nearest)
-             FROM nearest n
-             JOIN links l ON l.mesh_code = n.mesh_code AND l."rank" = 1
-             JOIN facilities f ON f.facility_idx = l.facility_idx
-             WHERE f.site_idx = n.site_idx AND l.time_sec = n.time_sec AND l.distance_km = n.distance_km),
-            '順位 1 だけの表は、リンクの順位 1 の行の施設を、拠点に替えたものである');
-SELECT must((SELECT count(*) = 0 FROM links l ANTI JOIN mesh_1km m USING (mesh_code)), 'リンクのメッシュは、メッシュの表にある');
-SELECT must((SELECT count(*) = 0 FROM links l ANTI JOIN facilities f USING (facility_idx)), 'リンクの施設は、施設の表にある');
 SELECT must((SELECT count(*) = 0 FROM (SELECT mesh_code FROM pop_1km GROUP BY 1 HAVING count(*) <> 11)),
             '1km の人口は、メッシュごとに 11 の年がある');
 SELECT must((SELECT count(*) = 0 FROM (SELECT mesh_code FROM pop_500m GROUP BY 1 HAVING count(*) <> 11)),
@@ -110,7 +90,7 @@ SELECT must((SELECT count(*) = 0 FROM pop_500m WHERE "year" > 2020 AND (pt00 IS 
 
 SELECT 'facilities' AS name, count(*) AS n FROM facilities
 UNION ALL SELECT 'sites', count(*) FROM sites
-UNION ALL SELECT 'links', count(*) FROM links
+UNION ALL SELECT 'hospitals', count(*) FROM hospitals
 UNION ALL SELECT 'mesh_1km', count(*) FROM mesh_1km
 UNION ALL SELECT 'mesh_500m', count(*) FROM mesh_500m
 UNION ALL SELECT 'pop_1km', count(*) FROM pop_1km

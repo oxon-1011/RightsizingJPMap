@@ -31,6 +31,7 @@ const tableOf = (timeMin: readonly number[]): MeshTable => ({
 });
 
 const facility = (idx: number, name: string): Facility => ({
+  kind: "fire",
   idx,
   type: "fire_station",
   hqName: "消防本部",
@@ -111,7 +112,7 @@ describe("fitToData", () => {
 
 describe("exampleUsesTime", () => {
   it("時間の範囲を持つ例を見分ける", () => {
-    expect(EXAMPLES.map(exampleUsesTime)).toEqual([true, true, false]);
+    expect(EXAMPLES.map(exampleUsesTime)).toEqual([true, true, true, false]);
   });
 });
 
@@ -129,9 +130,24 @@ describe("clauseItems と withoutClause", () => {
   it("いまの条件を、文にする", () => {
     const items = clauseItems(full, facilities);
     expect(items.map((i) => i.id)).toEqual(["time", "change", "scatter", "geo", "facilities"]);
-    expect(items[0]).toEqual({ id: "time", label: VARS.time.label, text: "20 分以上" });
+    expect(items[0]).toEqual({
+      id: "time",
+      label: "最寄りの消防の施設からの時間",
+      text: "20 分以上",
+    });
     expect(items[1]?.text).toBe("-100〜-50 %");
-    expect(items[4]?.text).toBe("戸倉上山田消防署、坂城消防署 ほか 1");
+    expect(items[4]).toMatchObject({
+      label: "最寄りの消防の施設",
+      text: "戸倉上山田消防署、坂城消防署 ほか 1",
+    });
+  });
+
+  it("施設の種類が病院なら、時間と施設の見出しを病院のものにする", () => {
+    const medical = { ...full, settings: { ...full.settings, facilityKind: "medical" as const } };
+    const items = clauseItems(medical, facilities);
+    expect(items[0]?.label).toBe("最寄りの病院までの時間");
+    expect(items[2]?.text).toContain("最寄りの病院までの時間 ");
+    expect(items[4]?.label).toBe("最寄りの病院");
   });
 
   it("1つずつ外せる", () => {

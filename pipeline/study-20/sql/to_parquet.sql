@@ -1,4 +1,5 @@
 -- 書き出した CSV を、列の型を小さくした Parquet（zstd）にする。
+-- リンクテーブルのある組は、消防の 1km と 500m、病院の 1km である。組を変えるときは、export.sh の LINK_SETS も変える。
 -- メッシュコードは 32 ビットの整数、施設は 0 からの連番、時間は秒の整数で持つ。
 -- 施設と拠点の番号、順位は 16 ビットにする。施設が 256 を超える都道府県でも、あふれないようにするためである。
 
@@ -40,22 +41,37 @@ COPY (
   ORDER BY 1
 ) TO (getvariable('out_dir') || '/sites_fire.parquet') (FORMAT parquet, COMPRESSION zstd);
 
+-- 病院の表。診療所と歯科診療所は入れない。病院は座標がどれも違うので、拠点にまとめない（site_idx は facility_idx と同じ）。
+-- ページは、この表を拠点の表として読む。
 COPY (
+  SELECT facility_idx::USMALLINT AS facility_idx, facility_idx::USMALLINT AS site_idx, facility_id, facility_name,
+         lg_code5, address, lat::DOUBLE AS lat, lon::DOUBLE AS lon,
+         bed_total::USMALLINT AS bed_total, as_of_date::DATE AS as_of_date
+  FROM read_csv(getvariable('raw_dir') || '/facilities_medical.csv', header = true, all_varchar = true)
+  ORDER BY 1
+) TO (getvariable('out_dir') || '/facilities_medical.parquet') (FORMAT parquet, COMPRESSION zstd);
+
+CREATE MACRO links_csv(kind, size) AS TABLE
   SELECT mesh_code::UINTEGER AS mesh_code, facility_idx::USMALLINT AS facility_idx,
          time_sec::USMALLINT AS time_sec, distance_km::FLOAT AS distance_km, "rank"::USMALLINT AS "rank"
-  FROM read_csv(getvariable('raw_dir') || '/links_fire_1km.csv', header = true, all_varchar = true)
-  ORDER BY 1, 5
-) TO (getvariable('out_dir') || '/links_fire_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+  FROM read_csv(getvariable('raw_dir') || '/links_' || kind || '_' || size || '.csv', header = true, all_varchar = true)
+  ORDER BY 1, 5;
 
 -- ページが読むのは、順位 1 の行だけの表である（D36）。施設の番号を、拠点の番号に替える。
 -- 全部の順位の表は、施設を単位にしたまま、ほかの使い道のために Release に置く
-COPY (
+CREATE MACRO nearest_of(kind, size) AS TABLE
   SELECT l.mesh_code, f.site_idx, l.time_sec, l.distance_km
-  FROM read_parquet(getvariable('out_dir') || '/links_fire_1km.parquet') l
-  JOIN read_parquet(getvariable('out_dir') || '/facilities_fire.parquet') f USING (facility_idx)
+  FROM read_parquet(getvariable('out_dir') || '/links_' || kind || '_' || size || '.parquet') l
+  JOIN read_parquet(getvariable('out_dir') || '/facilities_' || kind || '.parquet') f USING (facility_idx)
   WHERE l."rank" = 1
-  ORDER BY 1
-) TO (getvariable('out_dir') || '/nearest_fire_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+  ORDER BY 1;
+
+COPY (FROM links_csv('fire', '1km')) TO (getvariable('out_dir') || '/links_fire_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM links_csv('fire', '500m')) TO (getvariable('out_dir') || '/links_fire_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM links_csv('medical', '1km')) TO (getvariable('out_dir') || '/links_medical_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_of('fire', '1km')) TO (getvariable('out_dir') || '/nearest_fire_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_of('fire', '500m')) TO (getvariable('out_dir') || '/nearest_fire_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_of('medical', '1km')) TO (getvariable('out_dir') || '/nearest_medical_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
 
 CREATE MACRO mesh_csv(size) AS TABLE
   SELECT mesh_code::UINTEGER AS mesh_code, lon::DOUBLE AS lon, lat::DOUBLE AS lat, lg_code5,
@@ -75,26 +91,37 @@ COPY (FROM mesh_csv('500m')) TO (getvariable('out_dir') || '/mesh_500m.parquet')
 COPY (FROM mesh_pop_csv('1km')) TO (getvariable('out_dir') || '/mesh_pop_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM mesh_pop_csv('500m')) TO (getvariable('out_dir') || '/mesh_pop_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
 
--- 何が入っているかを、ページが読める形で残す。links は、メッシュの大きさと施設の種類の組ごとに、あるものだけを書く
+-- 何が入っているかを、ページが読める形で残す。links は、メッシュの大きさと施設の種類の組ごとに、あるものだけを書く。
+-- direction は、時間を計算した向きである（消防は施設からメッシュへ、病院はメッシュから施設へ）
+CREATE MACRO link_entry(kind, size, direction) AS {
+  mesh_size: size, facility_kind: kind,
+  file: 'links_' || kind || '_' || size || '.parquet',
+  nearest_file: 'nearest_' || kind || '_' || size || '.parquet',
+  road_network: 'OpenStreetMap', direction: direction,
+  "rows": (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/links_' || kind || '_' || size || '.parquet'))
+};
+
 COPY (
   SELECT
     getvariable('exported_at') AS exported_at,
     20 AS pref_code,
     [
-      {mesh_size: '1km', facility_kind: 'fire', file: 'links_fire_1km.parquet',
-       nearest_file: 'nearest_fire_1km.parquet',
-       road_network: 'OpenStreetMap', direction: 'facility_to_mesh',
-       rows: (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/links_fire_1km.parquet'))}
+      link_entry('fire', '1km', 'facility_to_mesh'),
+      link_entry('fire', '500m', 'facility_to_mesh'),
+      link_entry('medical', '1km', 'mesh_to_facility')
     ] AS links,
     [
       {facility_kind: 'fire', file: 'facilities_fire.parquet', site_file: 'sites_fire.parquet',
-       rows: (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/facilities_fire.parquet')),
-       sites: (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/sites_fire.parquet'))}
+       "rows": (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/facilities_fire.parquet')),
+       sites: (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/sites_fire.parquet'))},
+      {facility_kind: 'medical', file: 'facilities_medical.parquet', site_file: 'facilities_medical.parquet',
+       "rows": (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/facilities_medical.parquet')),
+       sites: (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/facilities_medical.parquet'))}
     ] AS facilities,
     [
       {mesh_size: '1km', mesh_file: 'mesh_1km.parquet', pop_file: 'mesh_pop_1km.parquet',
-       rows: (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/mesh_1km.parquet'))},
+       "rows": (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/mesh_1km.parquet'))},
       {mesh_size: '500m', mesh_file: 'mesh_500m.parquet', pop_file: 'mesh_pop_500m.parquet',
-       rows: (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/mesh_500m.parquet'))}
+       "rows": (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/mesh_500m.parquet'))}
     ] AS meshes
 ) TO (getvariable('out_dir') || '/manifest.json') (FORMAT json, ARRAY false);

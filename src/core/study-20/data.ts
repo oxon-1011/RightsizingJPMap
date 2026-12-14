@@ -5,7 +5,7 @@
 import { err, ok, type Result } from "../result";
 
 /** 検討ページのデータの版。GitHub Release の名前は study-20-<版> */
-export const STUDY20_DATA_VERSION = "v1";
+export const STUDY20_DATA_VERSION = "v2";
 
 /** データの置き場の、アプリの base からの相対パス。末尾は / */
 export const STUDY20_DATA_DIR = `data/study-20/${STUDY20_DATA_VERSION}/`;
@@ -23,8 +23,20 @@ export const STUDY20_REGION = {
 export const MESH_SIZES = ["1km", "500m"] as const;
 export type MeshSize = (typeof MESH_SIZES)[number];
 
-export const FACILITY_KINDS = ["fire"] as const;
+/** 施設の種類。medical は病院だけで、診療所と歯科診療所は入れない */
+export const FACILITY_KINDS = ["fire", "medical"] as const;
 export type FacilityKind = (typeof FACILITY_KINDS)[number];
+
+export const FACILITY_KIND_LABELS: Readonly<Record<FacilityKind, string>> = {
+  fire: "消防",
+  medical: "病院",
+};
+
+/** 文の中で施設を指すときの名前（「最寄りの○○」） */
+export const FACILITY_KIND_NOUNS: Readonly<Record<FacilityKind, string>> = {
+  fire: "消防の施設",
+  medical: "病院",
+};
 
 /** 目録。何のファイルがあるかを、ページはここから知る */
 export type Study20Manifest = {
@@ -34,7 +46,7 @@ export type Study20Manifest = {
     readonly meshFile: string;
     readonly popFile: string;
   }[];
-  /** 施設の種類ごとの、拠点（同じ座標の施設をまとめたもの）の表。ページが読むのはこれである */
+  /** 施設の種類ごとの、拠点（同じ座標の施設をまとめたもの）の表。ページが読むのはこれである。病院は、施設の表をそのまま読む */
   readonly facilities: readonly {
     readonly facilityKind: FacilityKind;
     readonly siteFile: string;
@@ -107,6 +119,14 @@ export const parseStudy20Manifest = (value: unknown): Result<Study20Manifest, st
   }
   return ok({ exportedAt, meshes: outMeshes, facilities: outFacilities, links: outLinks });
 };
+
+/** メッシュの大きさと施設の種類の組に、リンクテーブルがあるか。なければ、その組では時間を出せない */
+export const hasLink = (
+  manifest: Study20Manifest,
+  meshSize: MeshSize,
+  facilityKind: FacilityKind,
+): boolean =>
+  manifest.links.some((l) => l.meshSize === meshSize && l.facilityKind === facilityKind);
 
 /**
  * 検討ページのデータの URL を組み立てる。

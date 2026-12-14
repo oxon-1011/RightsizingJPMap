@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { study, useStudyHover, useStudyStore } from "../../app/study-20/instance";
+import { FACILITY_KIND_NOUNS, type FacilityKind } from "../../core/study-20/data";
 import { toggleFacility, withRange, withScatter, withSettings } from "../../core/study-20/state";
 import {
   AXIS_TICKS,
@@ -11,6 +12,8 @@ import {
   VARS,
   type VarKey,
   valuePosition,
+  varLabel,
+  varShortLabel,
 } from "../../core/study-20/vars";
 import { Heatmap } from "../charts/Heatmap";
 import { Histogram } from "../charts/Histogram";
@@ -44,11 +47,12 @@ const Kpis = () => {
   const result = useStudyStore((s) => s.result);
   const hasTime = useStudyStore((s) => s.data?.hasTime ?? false);
   const thresholdMin = useStudyStore((s) => s.state.settings.thresholdMin);
+  const facilityKind = useStudyStore((s) => s.state.settings.facilityKind);
   const year = useStudyStore((s) => s.loaded?.year ?? null);
   if (result === null) return null;
   return (
     <ul className="grid grid-cols-3 gap-2">
-      {kpis(result, thresholdMin, hasTime).map((kpi) => (
+      {kpis(result, thresholdMin, hasTime, facilityKind).map((kpi) => (
         <li key={kpi.label} className="flex flex-col gap-1 rounded-8 bg-white p-2">
           <p className="text-dns-14N-130 text-solid-gray-600">
             {kpi.label}
@@ -70,14 +74,16 @@ const VarHistogram = ({ varKey }: VarHistogramProps) => {
   const selection = useStudyStore((s) => s.state.clauses.ranges[varKey]);
   const weightByPop = useStudyStore((s) => s.state.settings.weightByPop);
   const thresholdMin = useStudyStore((s) => s.state.settings.thresholdMin);
+  const facilityKind = useStudyStore((s) => s.state.settings.facilityKind);
   const hoverMesh = useStudyHover((s) => s.mesh);
   if (data === null || result === null) return null;
   const def = VARS[varKey];
+  const label = varLabel(varKey, facilityKind);
   const { all, pass, missing } = result.hist[varKey];
   const empty = varKey === "time" && !data.hasTime;
   return (
     <Panel
-      title={`${def.label}（${def.unit}）`}
+      title={`${label}（${def.unit}）`}
       aside={
         missing > 0 &&
         !empty && (
@@ -88,7 +94,7 @@ const VarHistogram = ({ varKey }: VarHistogramProps) => {
       }
     >
       <Histogram
-        label={`${def.label}のヒストグラム`}
+        label={`${label}のヒストグラム`}
         all={empty ? [] : all}
         pass={empty ? [] : pass}
         selection={selection}
@@ -111,13 +117,14 @@ const VarHistogram = ({ varKey }: VarHistogramProps) => {
 
 type AxisSelectProps = {
   readonly label: string;
+  readonly facilityKind: FacilityKind;
   readonly value: VarKey;
   /** もう一方の軸の変数。同じ変数は選ばせない */
   readonly other: VarKey;
   readonly onChange: (key: VarKey) => void;
 };
 
-const AxisSelect = ({ label, value, other, onChange }: AxisSelectProps) => (
+const AxisSelect = ({ label, facilityKind, value, other, onChange }: AxisSelectProps) => (
   <label className="flex min-w-0 items-center gap-1 text-oln-14N-100 text-solid-gray-600">
     {label}
     <select
@@ -130,7 +137,7 @@ const AxisSelect = ({ label, value, other, onChange }: AxisSelectProps) => (
     >
       {VAR_KEYS.filter((key) => key !== other).map((key) => (
         <option key={key} value={key}>
-          {VARS[key].shortLabel}
+          {varShortLabel(key, facilityKind)}
         </option>
       ))}
     </select>
@@ -143,6 +150,7 @@ const Scatter = () => {
   const selection = useStudyStore((s) => s.state.clauses.scatter);
   const scatterX = useStudyStore((s) => s.state.settings.scatterX);
   const scatterY = useStudyStore((s) => s.state.settings.scatterY);
+  const facilityKind = useStudyStore((s) => s.state.settings.facilityKind);
   const hoverMesh = useStudyHover((s) => s.mesh);
   if (data === null || result === null) return null;
   const x = VARS[scatterX];
@@ -157,12 +165,14 @@ const Scatter = () => {
         <div className="flex shrink-0 gap-2">
           <AxisSelect
             label="横"
+            facilityKind={facilityKind}
             value={scatterX}
             other={scatterY}
             onChange={(key) => study.update((s) => withSettings(s, { scatterX: key }))}
           />
           <AxisSelect
             label="縦"
+            facilityKind={facilityKind}
             value={scatterY}
             other={scatterX}
             onChange={(key) => study.update((s) => withSettings(s, { scatterY: key }))}
@@ -171,7 +181,7 @@ const Scatter = () => {
       }
     >
       <Heatmap
-        label={`${x.label}と${y.label}の組み合わせ`}
+        label={`${varLabel(scatterX, facilityKind)}と${varLabel(scatterY, facilityKind)}の組み合わせ`}
         nx={x.bins}
         ny={y.bins}
         all={empty ? [] : result.scatter.all}
@@ -192,15 +202,17 @@ const FacilityRank = () => {
   const result = useStudyStore((s) => s.result);
   const facilities = useStudyStore((s) => s.facilities);
   const selected = useStudyStore((s) => s.state.clauses.facilities);
+  const facilityKind = useStudyStore((s) => s.state.settings.facilityKind);
   if (data === null || result === null) return null;
+  const title = `最寄りの${FACILITY_KIND_NOUNS[facilityKind]}ごとの人口`;
   return (
     <Panel
-      title="最寄りの施設ごとの人口"
+      title={title}
       aside={<p className="shrink-0 text-oln-14N-100 text-solid-gray-600">上位 {RANK_LIMIT}</p>}
     >
       {data.hasTime ? (
         <RankBars
-          label="最寄りの施設ごとの人口"
+          label={title}
           rows={rankRows(facilities, result, selected ?? [], RANK_LIMIT)}
           onToggle={(idx) =>
             study.update((s) => ({ ...s, clauses: toggleFacility(s.clauses, idx) }))

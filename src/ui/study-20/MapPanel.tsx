@@ -2,7 +2,7 @@
 
 import { study, useStudyHover, useStudyStore } from "../../app/study-20/instance";
 import { withSettings } from "../../core/study-20/state";
-import { isVarKey, VAR_KEYS, VARS } from "../../core/study-20/vars";
+import { isVarKey, VAR_KEYS, VARS, varShortLabel } from "../../core/study-20/vars";
 import { Button } from "../dads/Button";
 import { Select } from "../dads/Select";
 import { Legend } from "../Legend";
@@ -18,6 +18,7 @@ const attachMapElement = (el: HTMLDivElement | null) => {
 
 const MapLegend = () => {
   const colorBy = useStudyStore((s) => s.state.settings.colorBy);
+  const facilityKind = useStudyStore((s) => s.state.settings.facilityKind);
   const noTime = useStudyStore((s) => s.data !== null && !s.data.hasTime);
   const def = VARS[colorBy];
   return (
@@ -34,7 +35,7 @@ const MapLegend = () => {
       >
         {VAR_KEYS.map((key) => (
           <option key={key} value={key} disabled={key === "time" && noTime}>
-            {VARS[key].shortLabel}（{VARS[key].unit}）
+            {varShortLabel(key, facilityKind)}（{VARS[key].unit}）
           </option>
         ))}
       </Select>
@@ -55,17 +56,19 @@ const HoverCards = () => {
   const mesh = useStudyHover((s) => s.mesh);
   const hovered = useStudyHover((s) => s.facility);
   const data = useStudyStore((s) => s.data);
+  const base = useStudyStore((s) => s.base);
   const result = useStudyStore((s) => s.result);
   const facilities = useStudyStore((s) => s.facilities);
+  const facilitiesByKind = useStudyStore((s) => s.facilitiesByKind);
   const selected = useStudyStore((s) => s.state.clauses.facilities);
-  if (data === null || result === null) return null;
+  if (data === null || base === null || result === null) return null;
   // ポインタを置いている施設を先にし、なければ、最後に選んだ施設を出したままにする
   const facility = facilities[hovered ?? selected?.[selected.length - 1] ?? -1];
   return (
     <>
       {facility !== undefined && <Card text={facilityCard(facility, result, data.hasTime)} />}
       {mesh >= 0 && mesh < data.table.length && (
-        <Card text={meshCard(data.table, mesh, facilities)} />
+        <Card text={meshCard(data.table, base.nearest, mesh, facilitiesByKind)} />
       )}
     </>
   );

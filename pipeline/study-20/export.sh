@@ -48,14 +48,23 @@ stage_fetch() {
   [[ ! -f "$TABLES_FILE" ]] || source "$TABLES_FILE"
   local FIRE_STATION_TABLE="${STUDY20_FIRE_STATION_TABLE:-}"
   local FIRE_LINKS_1KM_TABLE="${STUDY20_FIRE_LINKS_1KM_TABLE:-}"
+  local FIRE_LINKS_500M_TABLE="${STUDY20_FIRE_LINKS_500M_TABLE:-}"
+  local MEDI_FACILITY_TABLE="${STUDY20_MEDI_FACILITY_TABLE:-}"
+  local MEDI_LINKS_1KM_TABLE="${STUDY20_MEDI_LINKS_1KM_TABLE:-}"
   local POPULATION_DATASET="${STUDY20_POPULATION_DATASET:-}"
-  [[ -n "$FIRE_STATION_TABLE" && -n "$FIRE_LINKS_1KM_TABLE" && -n "$POPULATION_DATASET" ]] ||
+  [[ -n "$FIRE_STATION_TABLE" && -n "$FIRE_LINKS_1KM_TABLE" && -n "$FIRE_LINKS_500M_TABLE" &&
+    -n "$MEDI_FACILITY_TABLE" && -n "$MEDI_LINKS_1KM_TABLE" && -n "$POPULATION_DATASET" ]] ||
     die "もとの表の名前がない。tables.env.example を tables.env に写して、値を入れる"
   mkdir -p "$RAW_DIR"
   log "BigQuery から書き出す"
   bq_csv facilities_fire "$SQL_DIR/bq_facilities_fire.sql" "fire_station_table=$FIRE_STATION_TABLE"
   bq_csv links_fire_1km "$SQL_DIR/bq_links_fire.sql" \
     "fire_station_table=$FIRE_STATION_TABLE" "links_table=$FIRE_LINKS_1KM_TABLE"
+  bq_csv links_fire_500m "$SQL_DIR/bq_links_fire.sql" \
+    "fire_station_table=$FIRE_STATION_TABLE" "links_table=$FIRE_LINKS_500M_TABLE"
+  bq_csv facilities_medical "$SQL_DIR/bq_facilities_medical.sql" "medi_facility_table=$MEDI_FACILITY_TABLE"
+  bq_csv links_medical_1km "$SQL_DIR/bq_links_medical.sql" \
+    "medi_facility_table=$MEDI_FACILITY_TABLE" "links_table=$MEDI_LINKS_1KM_TABLE"
   local size
   for size in 1km 500m; do
     bq_csv "mesh_$size" "$SQL_DIR/bq_mesh.sql" \
@@ -80,9 +89,20 @@ SET VARIABLE exported_at = '$(date -u +%Y-%m-%dT%H:%M:%SZ)';" \
   ls -l "$OUT_DIR"
 }
 
+# リンクテーブルのある、施設の種類とメッシュの大きさの組。to_parquet.sql の目録と合わせる
+LINK_SETS=("fire 1km" "fire 500m" "medical 1km")
+
 stage_check() {
   log "検査する"
   duckdb -bail -batch -no-init -cmd "SET VARIABLE out_dir = '$OUT_DIR';" < "$SQL_DIR/check.sql"
+  local set kind size
+  for set in "${LINK_SETS[@]}"; do
+    read -r kind size <<< "$set"
+    echo "-- リンク：$kind、$size"
+    duckdb -bail -batch -no-init \
+      -cmd "SET VARIABLE out_dir = '$OUT_DIR'; SET VARIABLE kind = '$kind'; SET VARIABLE size = '$size';" \
+      < "$SQL_DIR/check_links.sql"
+  done
   (cd "$OUT_DIR" && shasum -a 256 -c SHA256SUMS)
 }
 

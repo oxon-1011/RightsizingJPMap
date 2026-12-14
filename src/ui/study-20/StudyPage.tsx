@@ -13,20 +13,21 @@ import { SettingsPanel } from "./SettingsPanel";
 const OSM_COPYRIGHT_URL = "https://www.openstreetmap.org/copyright";
 
 const Notes = () => (
-  <footer className="col-span-3 flex items-baseline gap-4 bg-white px-4 py-1 text-oln-14N-100 text-solid-gray-600">
-    <p className="min-w-0 flex-1 truncate">
-      時間は、施設からメッシュの中心までの自動車の所要時間の推計で、通報から到着までの時間ではない。
+  <footer className="col-span-3 flex flex-col gap-1 bg-white px-4 py-1 text-oln-14N-100 text-solid-gray-600">
+    <p className="truncate">
+      時間は、消防の施設からメッシュの中心までと、そこから病院までを車で走る時間の推計で、通報から到着や収容までの時間ではない。
       対象は {BASE_YEAR}{" "}
-      年に人口のあるメッシュで、県境をまたぐメッシュも全体を数える。候補は県内の消防の施設だけである。
+      年に人口のあるメッシュ（県境のメッシュも全体を数える）。候補は県内の施設だけである。
     </p>
-    <p className="shrink-0">
-      人口と消防の施設：国土数値情報（メッシュ別将来推計人口（R6国政局推計）、消防署データ）を加工して作成。
-      道路：
-      <Link href={OSM_COPYRIGHT_URL} target="_blank" rel="noreferrer">
-        © OpenStreetMap contributors
-      </Link>
-      。
-      <Link href={ATTRIBUTION_DETAILS_URL} target="_blank" rel="noreferrer">
+    <p className="flex items-baseline gap-2">
+      <span className="min-w-0 truncate">
+        人口と消防の施設：国土数値情報（メッシュ別将来推計人口（R6国政局推計）、消防署データ）、病院：医療情報ネットのオープンデータ（厚生労働省）を加工して作成。
+        道路：
+        <Link href={OSM_COPYRIGHT_URL} target="_blank" rel="noreferrer">
+          © OpenStreetMap contributors
+        </Link>
+      </span>
+      <Link className="shrink-0" href={ATTRIBUTION_DETAILS_URL} target="_blank" rel="noreferrer">
         出典の詳細
       </Link>
     </p>

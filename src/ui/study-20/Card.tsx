@@ -15,8 +15,12 @@ export const Card = ({ text }: CardProps) => (
         // 「うち、ほかの条件を満たす分」のように、同じ見出しの行があるので、順番もキーに入れる
         // biome-ignore lint/suspicious/noArrayIndexKey: 行は並べ替えない
         <div key={`${index}:${row.label}`} className="contents">
-          <dt className="min-w-0 text-solid-gray-600">{row.label}</dt>
-          <dd className="text-right tabular-nums">{row.value}</dd>
+          <dt className={`min-w-0 text-solid-gray-600 ${row.stacked ? "col-span-2" : ""}`}>
+            {row.label}
+          </dt>
+          <dd className={row.stacked ? "col-span-2 pl-3" : "text-right tabular-nums"}>
+            {row.value}
+          </dd>
         </div>
       ))}
     </dl>

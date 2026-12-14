@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { crossfilter, meshDataOf, NO_CLAUSES } from "../../core/study-20/crossfilter";
-import type { Facility, MeshTable } from "../../core/study-20/mesh-table";
+import type {
+  FacilitiesByKind,
+  FireFacility,
+  Hospital,
+  MeshNearest,
+  MeshTable,
+} from "../../core/study-20/mesh-table";
 import { facilityCard, kpis, markerAt, meshCard, rankRows } from "./view";
 
 const NaN_ = Number.NaN;
@@ -18,7 +24,34 @@ const table: MeshTable = {
   facilityIdx: Int16Array.of(0, 0, 1, -1),
 };
 
-const facility = (idx: number, patch: Partial<Facility> = {}): Facility => ({
+// 最寄りの病院。メッシュ 0 と 1 は病院 0、メッシュ 2 は病院 1、最後のメッシュは病院なし
+const nearest: MeshNearest = {
+  fire: {
+    timeMin: table.timeMin,
+    distanceKm: Float32Array.of(2.5, 18.04, 4, NaN_),
+    idx: table.facilityIdx,
+  },
+  medical: {
+    timeMin: Float32Array.of(12, 40.4, 3, NaN_),
+    distanceKm: Float32Array.of(6, 31.26, 1.2, NaN_),
+    idx: Int16Array.of(0, 0, 1, -1),
+  },
+};
+
+const hospital = (idx: number, patch: Partial<Hospital> = {}): Hospital => ({
+  kind: "medical",
+  idx,
+  name: `第${idx}病院`,
+  address: "長野県長野市1-1",
+  lon: 138,
+  lat: 36,
+  beds: 120,
+  asOf: "2026-06-01",
+  ...patch,
+});
+
+const facility = (idx: number, patch: Partial<FireFacility> = {}): FireFacility => ({
+  kind: "fire",
   idx,
   type: "fire_station",
   hqName: "A 消防本部",
@@ -36,6 +69,8 @@ const facilities = [
   facility(1, { name: "南部消防署", ambulances: 0 }),
   facility(2, { name: "南部消防署", hqName: "B 消防本部", ambulances: null, ambulancesAsOf: null }),
 ];
+
+const byKind: FacilitiesByKind = { fire: facilities, medical: [hospital(0), hospital(1)] };
 
 const options = {
   scatterX: "time",
@@ -56,16 +91,21 @@ const far = crossfilter(
 
 describe("kpis", () => {
   it("人口、メッシュの数、しきい値以上の人口を、割合を添えて返す", () => {
-    const [pop, count, over] = kpis(all, 20, true);
+    const [pop, count, over] = kpis(all, 20, true, "fire");
     expect(pop?.value).toBe("1,050 人");
     expect(pop?.note).toContain("100.0%");
     expect(count?.value).toBe("4");
+    expect(over?.label).toBe("うち、消防から 20 分以上の人口");
     expect(over?.value).toBe("300 人");
     expect(over?.note).toContain("28.6%");
   });
 
+  it("病院では、見出しを「病院まで」にする", () => {
+    expect(kpis(all, 30, true, "medical")[2]?.label).toBe("うち、病院まで 30 分以上の人口");
+  });
+
   it("時間のデータがなければ、しきい値以上の人口を出さない", () => {
-    expect(kpis(all, 20, false)[2]?.value).toBe("—");
+    expect(kpis(all, 20, false, "fire")[2]?.value).toBe("—");
   });
 });
 
@@ -122,24 +162,68 @@ describe("facilityCard", () => {
       "消防本部",
     );
   });
+
+  it("病院は、所在地と病床の数を並べる。病床の数がなければ「数は不明」と書く", () => {
+    const card = facilityCard(hospital(0), all, false);
+    expect(card.subtitle).toBe("病院");
+    expect(card.rows).toEqual([
+      { label: "所在地", value: "長野県長野市1-1", stacked: true },
+      { label: "病床（2026-06-01 時点）", value: "120 床" },
+    ]);
+    expect(facilityCard(hospital(0, { beds: null }), all, false).rows[1]?.value).toBe("数は不明");
+  });
 });
 
 describe("meshCard", () => {
-  it("変数の値と最寄りの施設を並べ、値のない欄は — にする", () => {
-    expect(meshCard(table, 1, facilities).rows.map((r) => r.value)).toEqual([
-      "25 分",
+  it("人口の値のあとに、最寄りの消防の施設と病院の名前、時間、距離と、時間の合計を並べる", () => {
+    const card = meshCard(table, nearest, 1, byKind);
+    expect(card.rows.map((r) => r.label)).toEqual([
+      "人口",
+      "人口の変化率",
+      "高齢化率",
+      "最寄りの消防の施設",
+      "そこからここまで",
+      "最寄りの病院",
+      "ここからそこまで",
+      "消防 → ここ → 病院の合計",
+    ]);
+    expect(card.rows.map((r) => r.value)).toEqual([
       "300 人",
       "-60 %",
       "55 %",
       "第0消防署",
+      "25 分、18.0 km",
+      "第0病院",
+      "40 分、31.3 km",
+      "65 分",
     ]);
-    expect(meshCard(table, 3, facilities).rows.map((r) => r.value)).toEqual([
-      "—",
+  });
+
+  it("同じ名前の署には、消防本部の名前を添える", () => {
+    expect(meshCard(table, nearest, 2, byKind).rows[3]?.value).toBe("南部消防署（A 消防本部）");
+  });
+
+  it("値のない欄は — にする。どちらかの時間がなければ、合計も出さない", () => {
+    expect(meshCard(table, nearest, 3, byKind).rows.map((r) => r.value)).toEqual([
       "50 人",
       "—",
       "—",
       "—",
+      "—",
+      "—",
+      "—",
+      "—",
     ]);
+    const fireOnly: MeshNearest = {
+      ...nearest,
+      medical: {
+        timeMin: new Float32Array(4).fill(NaN_),
+        distanceKm: new Float32Array(4).fill(NaN_),
+        idx: new Int16Array(4).fill(-1),
+      },
+    };
+    const rows = meshCard(table, fireOnly, 1, byKind).rows.map((r) => r.value);
+    expect(rows.slice(3)).toEqual(["第0消防署", "25 分、18.0 km", "—", "—", "—"]);
   });
 });
 

@@ -4,6 +4,7 @@
 import type { Classification } from "../classify/classify";
 import { hex } from "../classify/color";
 import { classificationOf } from "../classify/scales";
+import type { FacilityKind } from "./data";
 import type { MeshTable } from "./mesh-table";
 
 export const VAR_KEYS = ["time", "pop", "change", "aging"] as const;
@@ -51,7 +52,8 @@ const TIME_CLASSIFICATION: Classification = {
 export const VARS: Readonly<Record<VarKey, VarDef>> = {
   time: {
     key: "time",
-    label: "最寄りの消防の施設からの時間",
+    // 画面に出す名前は、施設の種類で変わる（varLabel、varShortLabel）
+    label: "最寄りの施設との間の時間",
     shortLabel: "到達時間",
     unit: "分",
     lo: 0,
@@ -103,6 +105,25 @@ export const VARS: Readonly<Record<VarKey, VarDef>> = {
     classification: inPercent(classificationOf("aging_rate", "mesh")),
   },
 };
+
+/**
+ * 時間の変数の名前。時間は、消防では施設からメッシュへ、病院ではメッシュから施設へ走る時間なので、
+ * 向きが分かる名前にする。
+ */
+const TIME_LABELS: Readonly<
+  Record<FacilityKind, { readonly label: string; readonly short: string }>
+> = {
+  fire: { label: "最寄りの消防の施設からの時間", short: "消防からの時間" },
+  medical: { label: "最寄りの病院までの時間", short: "病院までの時間" },
+};
+
+/** 変数の名前。時間は、選んだ施設の種類に合わせる */
+export const varLabel = (key: VarKey, kind: FacilityKind): string =>
+  key === "time" ? TIME_LABELS[kind].label : VARS[key].label;
+
+/** 選択肢や軸に使う、変数の短い名前 */
+export const varShortLabel = (key: VarKey, kind: FacilityKind): string =>
+  key === "time" ? TIME_LABELS[kind].short : VARS[key].shortLabel;
 
 /** メッシュの表から、変数の列を取り出す */
 export const columnOf = (table: MeshTable, key: VarKey): Float32Array => {

@@ -1,6 +1,7 @@
 // 検討ページ（study-20）のストアと、つなぎの手続き。io を呼ぶのは、このファイルだけである。
-// ストアが持つもとの状態は、設定と条件（core の StudyState）、読み込んだメッシュの表と施設である。
-// 集計の結果は、commit の中の1か所で、もとの状態から導く。地図は、commit のたびに描き直す。
+// ストアが持つもとの状態は、設定と条件（core の StudyState）、読み込んだメッシュの表のもとと施設である。
+// 選んだ種類の施設のメッシュの表と、集計の結果は、commit の中の1か所で、もとの状態から導く。
+// 地図は、commit のたびに描き直す。
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Rgba } from "../../core/classify/color";
@@ -22,6 +23,7 @@ import {
   meshDataOf,
 } from "../../core/study-20/crossfilter";
 import {
+  FACILITY_KINDS,
   type FacilityKind,
   type MeshSize,
   parseStudy20Manifest,
@@ -31,15 +33,20 @@ import {
   study20DataUrl,
 } from "../../core/study-20/data";
 import {
+  type FacilitiesByKind,
   type Facility,
   facilitiesFromRows,
-  meshTableFromColumns,
+  type MeshBase,
+  meshBaseFromColumns,
+  meshTableOf,
+  NO_FACILITIES,
 } from "../../core/study-20/mesh-table";
 import {
   createTableSql,
-  EMPTY_NEAREST_SQL,
+  emptyNearestSql,
   FACILITIES_SQL,
   meshTableSql,
+  type StudyTable,
 } from "../../core/study-20/sql";
 import {
   fitToData,
@@ -82,10 +89,15 @@ export type StudyStoreState = {
   /** 設定と条件 */
   readonly state: StudyState;
   readonly manifest: Study20Manifest | null;
-  readonly facilities: readonly Facility[];
-  /** 読み込んだメッシュの表。loaded は、その表を作ったときの年とメッシュの大きさ */
-  readonly data: MeshData | null;
+  /** 種類ごとの施設の表 */
+  readonly facilitiesByKind: FacilitiesByKind;
+  /** 読み込んだメッシュの表のもと。loaded は、それを作ったときの年とメッシュの大きさ */
+  readonly base: MeshBase | null;
   readonly loaded: { readonly year: number; readonly meshSize: MeshSize } | null;
+  /** 選んだ種類の施設の表。facilitiesByKind と設定から導く */
+  readonly facilities: readonly Facility[];
+  /** 選んだ種類の施設の時間を持つ、メッシュの表。base と設定から導く */
+  readonly data: MeshData | null;
   /** 設定を変えて、メッシュの表を作り直している間は true */
   readonly busy: boolean;
   /** data、条件、設定から導いた集計の結果 */
@@ -124,7 +136,7 @@ export type Study = {
   readonly hover: StoreApi<StudyHoverState>;
   /** DuckDB を起動し、目録とデータを読む */
   readonly boot: () => Promise<void>;
-  /** 設定と条件を変える。年、メッシュの大きさ、施設の種類が変われば、メッシュの表を作り直す */
+  /** 設定と条件を変える。年かメッシュの大きさが変われば、メッシュの表を読み直す */
   readonly update: (change: (state: StudyState) => StudyState) => void;
   readonly setBoxMode: (on: boolean) => void;
   /** グラフの側から、ポインタを置いている施設を知らせる */
@@ -138,9 +150,11 @@ export const createStudy = (): Study => {
     status: { kind: "loading" },
     state: INITIAL_STATE,
     manifest: null,
+    facilitiesByKind: NO_FACILITIES,
+    base: null,
+    loaded: null,
     facilities: [],
     data: null,
-    loaded: null,
     busy: false,
     result: null,
     boxMode: false,
@@ -151,9 +165,9 @@ export const createStudy = (): Study => {
   let map: MapHandle | null = null;
   let mapGeneration = 0;
   let unwatchMap: readonly (() => void)[] = [];
-  /** DuckDB に登録したファイルと、いま表にしている組 */
+  /** DuckDB に登録したファイルと、いま表にしているメッシュの大きさ */
   const registered = new Set<string>();
-  let tables: { meshSize: MeshSize; facilityKind: FacilityKind } | null = null;
+  let tables: { meshSize: MeshSize } | null = null;
   /** メッシュの形と、コードから添字への対応。メッシュコードの配列が変わったときだけ作り直す */
   let shape: {
     code: Uint32Array;
@@ -230,14 +244,32 @@ export const createStudy = (): Study => {
   };
 
   /**
-   * ストアを書き換える。状態を読み込んだ表に合わせ（時間の値がなければ、時間に頼る条件と塗りを外す）、
-   * 集計のもとが変わっていれば、集計をやり直す。そのあと地図を描き直す。
+   * ストアを書き換える。選んだ種類の施設のメッシュの表を導き、状態をその表に合わせ
+   * （時間の値がなければ、時間に頼る条件と塗りを外す）、集計のもとが変わっていれば、集計をやり直す。
+   * そのあと地図を描き直す。施設の種類の切り替えは、読み込み済みの列を選び直すだけで、ここで済む。
    */
-  const commit = (patch: Partial<StudyStoreState>): void => {
+  const commit = (
+    patch: Partial<
+      Pick<StudyStoreState, "status" | "state" | "facilitiesByKind" | "base" | "loaded">
+    >,
+  ): void => {
     const prev = store.getState();
     const merged = { ...prev, ...patch };
-    const next =
-      merged.data === null ? merged : { ...merged, state: fitToData(merged.state, merged.data) };
+    const kind = merged.state.settings.facilityKind;
+    const data =
+      merged.base === null
+        ? null
+        : prev.data === null ||
+            merged.base !== prev.base ||
+            kind !== prev.state.settings.facilityKind
+          ? meshDataOf(meshTableOf(merged.base, kind))
+          : prev.data;
+    const next = {
+      ...merged,
+      data,
+      facilities: merged.facilitiesByKind[kind],
+      state: data === null ? merged.state : fitToData(merged.state, data),
+    };
     const stale =
       next.data !== prev.data ||
       next.facilities !== prev.facilities ||
@@ -271,82 +303,91 @@ export const createStudy = (): Study => {
     return ok(undefined);
   };
 
-  /** 選んだメッシュの大きさと施設の種類のファイルを読み、4つの表を作り、施設の表を読む */
-  const loadTables = async (
+  /** 施設の表を読む。表は loadTables が作ってある */
+  const readFacilities = async (
     db: DuckDb,
-    manifest: Study20Manifest,
-    { meshSize, facilityKind }: Settings,
+    kind: FacilityKind,
   ): Promise<Result<readonly Facility[], string>> => {
-    const mesh = manifest.meshes.find((m) => m.meshSize === meshSize);
-    const facility = manifest.facilities.find((f) => f.facilityKind === facilityKind);
-    const link = manifest.links.find(
-      (l) => l.meshSize === meshSize && l.facilityKind === facilityKind,
-    );
-    if (mesh === undefined || facility === undefined) {
-      return err("目録に、選んだメッシュの大きさか施設の種類のファイルがない");
-    }
-    const sources = [
-      ["mesh", mesh.meshFile],
-      ["mesh_pop", mesh.popFile],
-      ["facilities", facility.siteFile],
-      ...(link === undefined ? [] : [["nearest", link.nearestFile] as const]),
-    ] as const;
-    const fetched = await Promise.all(sources.map(([, file]) => register(db, file)));
-    const failed = fetched.find((r) => !r.ok);
-    if (failed !== undefined && !failed.ok) return failed;
-    const statements = [
-      ...sources.map(([table, file]) => createTableSql(table, file)),
-      // リンクテーブルのない組では、空の表を置く。時間、距離、最寄りの施設は値なしになる（D36）
-      ...(link === undefined ? [EMPTY_NEAREST_SQL] : []),
-    ];
-    for (const sql of statements) {
-      const created = await query(db, sql);
-      if (!created.ok) return err(`表を作れなかった（${describe(created.error)}）`);
-    }
-    const rows = await query(db, FACILITIES_SQL);
+    const rows = await query(db, FACILITIES_SQL[kind]);
     if (!rows.ok) return err(`施設の表を読めなかった（${describe(rows.error)}）`);
     const { columns, numRows } = rows.value;
     return facilitiesFromRows(
+      kind,
       Array.from({ length: numRows }, (_, i) =>
         Object.fromEntries(columns.map((column) => [column.name, column.values[i] ?? null])),
       ),
     );
   };
 
-  /** いまの設定で、メッシュの表を作り直す */
+  /**
+   * 選んだメッシュの大きさのファイルを読んで表を作り、種類ごとの施設の表を読む。
+   * 施設と最寄りの表は、すべての種類の分を作る。メッシュのカードが、どの種類の最寄りの施設も出すからである。
+   */
+  const loadTables = async (
+    db: DuckDb,
+    manifest: Study20Manifest,
+    meshSize: MeshSize,
+  ): Promise<Result<FacilitiesByKind, string>> => {
+    const mesh = manifest.meshes.find((m) => m.meshSize === meshSize);
+    if (mesh === undefined) return err("目録に、選んだメッシュの大きさのファイルがない");
+    const sources: (readonly [StudyTable, string])[] = [
+      ["mesh", mesh.meshFile],
+      ["mesh_pop", mesh.popFile],
+    ];
+    // リンクテーブルのない組では、空の表を置く。時間、距離、最寄りの施設は値なしになる（D36）
+    const empties: string[] = [];
+    for (const kind of FACILITY_KINDS) {
+      const facility = manifest.facilities.find((f) => f.facilityKind === kind);
+      if (facility === undefined) return err(`目録に、施設の表がない（${kind}）`);
+      sources.push([`facilities_${kind}`, facility.siteFile]);
+      const link = manifest.links.find((l) => l.meshSize === meshSize && l.facilityKind === kind);
+      if (link === undefined) empties.push(emptyNearestSql(kind));
+      else sources.push([`nearest_${kind}`, link.nearestFile]);
+    }
+    const fetched = await Promise.all(sources.map(([, file]) => register(db, file)));
+    const failed = fetched.find((r) => !r.ok);
+    if (failed !== undefined && !failed.ok) return failed;
+    const statements = [...sources.map(([table, file]) => createTableSql(table, file)), ...empties];
+    for (const sql of statements) {
+      const created = await query(db, sql);
+      if (!created.ok) return err(`表を作れなかった（${describe(created.error)}）`);
+    }
+    const fire = await readFacilities(db, "fire");
+    if (!fire.ok) return fire;
+    const medical = await readFacilities(db, "medical");
+    if (!medical.ok) return medical;
+    return ok({ fire: fire.value, medical: medical.value });
+  };
+
+  /** いまの設定で、メッシュの表を読み直す */
   const rebuildOnce = async (): Promise<void> => {
     const { manifest, state } = store.getState();
     if (duck === null || manifest === null) return;
     const { settings } = state;
-    let { facilities } = store.getState();
-    if (
-      tables === null ||
-      tables.meshSize !== settings.meshSize ||
-      tables.facilityKind !== settings.facilityKind
-    ) {
-      const loaded = await loadTables(duck, manifest, settings);
+    let { facilitiesByKind } = store.getState();
+    if (tables === null || tables.meshSize !== settings.meshSize) {
+      const loaded = await loadTables(duck, manifest, settings.meshSize);
       if (!loaded.ok) return fail(loaded.error);
-      tables = { meshSize: settings.meshSize, facilityKind: settings.facilityKind };
-      facilities = loaded.value;
+      tables = { meshSize: settings.meshSize };
+      facilitiesByKind = loaded.value;
     }
     const columns = await queryColumns(duck, meshTableSql(settings.year));
     if (!columns.ok) return fail(`メッシュの表を作れなかった（${describe(columns.error)}）`);
-    const table = meshTableFromColumns(columns.value.numRows, columns.value.columns);
-    if (!table.ok) return fail(`メッシュの表の形が違う（${table.error}）`);
-    // 待っている間に、メッシュの大きさか施設の種類が変わっていたら、この結果は使わない。
-    // 古い表に合わせて、いまの条件を外してしまうからである。次の作り直しが、すぐあとに流れる。
+    const base = meshBaseFromColumns(columns.value.numRows, columns.value.columns);
+    if (!base.ok) return fail(`メッシュの表の形が違う（${base.error}）`);
+    // 待っている間にメッシュの大きさが変わっていたら、この結果は使わない。
+    // 古い表に合わせて、いまの条件を外してしまうからである。次の読み直しが、すぐあとに流れる。
     // 年だけが変わったときは、メッシュの集合が同じなので、途中の年もそのまま映す
-    const now = store.getState().state.settings;
-    if (now.meshSize !== settings.meshSize || now.facilityKind !== settings.facilityKind) return;
+    if (store.getState().state.settings.meshSize !== settings.meshSize) return;
     commit({
       status: { kind: "ready" },
-      data: meshDataOf(table.value),
-      facilities,
+      base: base.value,
+      facilitiesByKind,
       loaded: { year: settings.year, meshSize: settings.meshSize },
     });
   };
 
-  // 作り直しは1つずつ流す。DuckDB の表は1組だけなので、重ねて流すと別の設定の表を読んでしまう。
+  // 読み直しは1つずつ流す。DuckDB の表は1組だけなので、重ねて流すと別の設定の表を読んでしまう。
   // 流している間に設定がまた変わったら、終わったあとにもう1回だけ、いちばん新しい設定で流す
   let rebuildPending = false;
   let rebuilding = false;
@@ -381,12 +422,12 @@ export const createStudy = (): Study => {
     const prev = store.getState().state;
     const next = change(prev);
     if (next === prev) return;
-    commit({ state: next });
     const a = prev.settings;
     const b = next.settings;
-    if (a.year !== b.year || a.meshSize !== b.meshSize || a.facilityKind !== b.facilityKind) {
-      void rebuild();
-    }
+    // 施設の番号は種類ごとの表の添字なので、種類を変えたら、ポインタを置いていた施設を忘れる
+    if (a.facilityKind !== b.facilityKind) hover.setState({ facility: null });
+    commit({ state: next });
+    if (a.year !== b.year || a.meshSize !== b.meshSize) void rebuild();
   };
 
   const onPointer = (event: MapPointerEvent): void => {

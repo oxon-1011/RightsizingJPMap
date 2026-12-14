@@ -1,9 +1,14 @@
 // 検討ページの画面に出す値を、集計の結果から作る純関数。部品（.tsx）は、ここが返す文字と数を並べるだけにする。
 
 import type { CrossfilterResult } from "../../core/study-20/crossfilter";
+import { FACILITY_KIND_NOUNS, type FacilityKind } from "../../core/study-20/data";
 import {
+  type FacilitiesByKind,
   type Facility,
   FIRE_FACILITY_TYPE_LABELS,
+  type FireFacility,
+  type Hospital,
+  type MeshNearest,
   type MeshTable,
 } from "../../core/study-20/mesh-table";
 import {
@@ -11,7 +16,6 @@ import {
   formatPeople,
   formatShare,
   formatValue,
-  VAR_KEYS,
   VARS,
   type VarKey,
   valuePosition,
@@ -26,11 +30,18 @@ export const formatCount = (value: number): string => COUNT.format(Math.round(va
 /** 集計値の1枠。value が大きな数字、note がその下の比べる値 */
 export type Kpi = { readonly label: string; readonly value: string; readonly note: string };
 
+/** しきい値以上の人口の見出し。時間の向きに合わせて、消防は「から」、病院は「まで」と書く */
+const overLabel = (kind: FacilityKind, thresholdMin: number): string =>
+  kind === "fire"
+    ? `うち、消防から ${thresholdMin} 分以上の人口`
+    : `うち、病院まで ${thresholdMin} 分以上の人口`;
+
 /** 右の列のいちばん上に並べる集計値 */
 export const kpis = (
   result: CrossfilterResult,
   thresholdMin: number,
   hasTime: boolean,
+  kind: FacilityKind,
 ): readonly Kpi[] => [
   {
     label: "条件を満たすメッシュの人口",
@@ -44,18 +55,18 @@ export const kpis = (
   },
   hasTime
     ? {
-        label: `うち、消防から ${thresholdMin} 分以上の人口`,
+        label: overLabel(kind, thresholdMin),
         value: `${formatPeople(result.popOver)} 人`,
         note: `条件を満たす人口の ${formatShare(result.popOver / result.pop)}。条件なしでは ${formatPeople(result.totalPopOver)} 人`,
       }
     : {
-        label: `うち、消防から ${thresholdMin} 分以上の人口`,
+        label: overLabel(kind, thresholdMin),
         value: "—",
-        note: "このメッシュの大きさでは、到達時間のデータがない",
+        note: "このメッシュの大きさと施設の種類の組では、到達時間のデータがない",
       },
 ];
 
-/** 同じ名前の署があるので（南部消防署など）、消防本部の名前を添えて区別する */
+/** 同じ名前の署があるので（南部消防署など）、消防本部の名前を添えて区別する。病院は、名前が重ならない */
 const duplicatedNames = (facilities: readonly Facility[]): ReadonlySet<string> => {
   const seen = new Set<string>();
   const duplicated = new Set<string>();
@@ -65,6 +76,12 @@ const duplicatedNames = (facilities: readonly Facility[]): ReadonlySet<string> =
   }
   return duplicated;
 };
+
+/** 施設の名前。同じ名前の消防の施設には、消防本部の名前を添える */
+const facilityLabel = (facility: Facility, duplicated: ReadonlySet<string>): string =>
+  facility.kind === "fire" && duplicated.has(facility.name)
+    ? `${facility.name}（${facility.hqName}）`
+    : facility.name;
 
 /**
  * 施設ごとの棒の行。その施設が最寄りのメッシュの人口を、ほかの条件を満たす分の多い順に limit 行まで並べる。
@@ -89,9 +106,7 @@ export const rankRows = (
     return [
       {
         key: idx,
-        label: duplicated.has(facility.name)
-          ? `${facility.name}（${facility.hqName}）`
-          : facility.name,
+        label: facilityLabel(facility, duplicated),
         all: all[idx] ?? 0,
         pass: pass[idx] ?? 0,
         selected: selected.includes(idx),
@@ -100,8 +115,12 @@ export const rankRows = (
   });
 };
 
-/** カードの1行 */
-export type CardRow = { readonly label: string; readonly value: string };
+/** カードの1行。stacked の行は、見出しの下に値を置く（施設の名前や所在地のように、長い値のため） */
+export type CardRow = {
+  readonly label: string;
+  readonly value: string;
+  readonly stacked?: boolean;
+};
 
 export type CardText = {
   readonly title: string;
@@ -109,19 +128,41 @@ export type CardText = {
   readonly rows: readonly CardRow[];
 };
 
-const ambulanceText = (facility: Facility): string => {
+const ambulanceText = (facility: FireFacility): string => {
   if (facility.ambulances === null) return "台数は不明";
   if (facility.ambulances === 0) return "なし";
   return `${facility.ambulances} 台`;
 };
 
+const fireRows = (facility: FireFacility): readonly CardRow[] => [
+  {
+    label:
+      facility.ambulancesAsOf === null ? "救急車" : `救急車（${facility.ambulancesAsOf} 時点）`,
+    value: ambulanceText(facility),
+  },
+];
+
+const hospitalRows = (facility: Hospital): readonly CardRow[] => [
+  { label: "所在地", value: facility.address, stacked: true },
+  {
+    label: `病床（${facility.asOf} 時点）`,
+    value: facility.beds === null ? "数は不明" : `${formatCount(facility.beds)} 床`,
+  },
+];
+
+const facilitySubtitle = (facility: Facility): string => {
+  if (facility.kind === "medical") return "病院";
+  if (facility.type === "hq") return FIRE_FACILITY_TYPE_LABELS.hq;
+  return `${FIRE_FACILITY_TYPE_LABELS[facility.type]}、${facility.hqName}${facility.withHq ? "（本部と同じ場所）" : ""}`;
+};
+
 /**
  * 施設の属性のカード。施設の表にある属性と、その施設が最寄りのメッシュの集計を並べる。
  * 集計は、施設ごとの棒と同じ値である（「ほかの条件を満たす分」は、施設の選択そのものを条件に数えない）。
- * 時間のデータがないメッシュの大きさでは、最寄りが決まらないので、集計を出さない。
+ * 時間のデータがない組（メッシュの大きさと施設の種類）では、最寄りが決まらないので、集計を出さない。
  *
- * 人口を救急車の台数で割った値は出さない。最寄りの判定は救急車のない施設も含めて行っていて、
- * 人口は選んだ年の推計、台数は基準日の値なので、その施設が受け持つ負荷とは読めないからである。
+ * 人口を救急車の台数や病床の数で割った値は出さない。最寄りの判定は救急車のない施設も含めて行っていて、
+ * 人口は選んだ年の推計、台数と病床は基準日の値なので、その施設が受け持つ負荷とは読めないからである。
  */
 export const facilityCard = (
   facility: Facility,
@@ -135,16 +176,9 @@ export const facilityCard = (
   const meshesPass = result.facilityMeshes.pass[idx] ?? 0;
   return {
     title: facility.name,
-    subtitle:
-      facility.type === "hq"
-        ? FIRE_FACILITY_TYPE_LABELS.hq
-        : `${FIRE_FACILITY_TYPE_LABELS[facility.type]}、${facility.hqName}${facility.withHq ? "（本部と同じ場所）" : ""}`,
+    subtitle: facilitySubtitle(facility),
     rows: [
-      {
-        label:
-          facility.ambulancesAsOf === null ? "救急車" : `救急車（${facility.ambulancesAsOf} 時点）`,
-        value: ambulanceText(facility),
-      },
+      ...(facility.kind === "fire" ? fireRows(facility) : hospitalRows(facility)),
       ...(hasTime
         ? [
             { label: "ここが最寄りのメッシュ", value: formatCount(meshes) },
@@ -157,18 +191,61 @@ export const facilityCard = (
   };
 };
 
-/** ポインタの下のメッシュのカード */
+/** メッシュのカードに出す変数。時間は、施設の種類ごとの行で出す */
+const MESH_CARD_VARS = ["pop", "change", "aging"] as const;
+
+/** 時間（分）と道のりの距離（km）。どちらかがなければ「—」 */
+const formatTimeAndDistance = (timeMin: number, distanceKm: number): string =>
+  Number.isNaN(timeMin) || Number.isNaN(distanceKm)
+    ? "—"
+    : `${Math.round(timeMin)} 分、${distanceKm.toFixed(1)} km`;
+
+/** 最寄りの施設の2行。名前の行と、時間と距離の行 */
+const nearestRows = (
+  kind: FacilityKind,
+  nearest: MeshNearest,
+  index: number,
+  facilities: FacilitiesByKind,
+): readonly CardRow[] => {
+  const columns = nearest[kind];
+  const facility = facilities[kind][columns.idx[index] ?? -1];
+  return [
+    {
+      label: `最寄りの${FACILITY_KIND_NOUNS[kind]}`,
+      value:
+        facility === undefined ? "—" : facilityLabel(facility, duplicatedNames(facilities[kind])),
+      stacked: true,
+    },
+    {
+      label: kind === "fire" ? "そこからここまで" : "ここからそこまで",
+      value: formatTimeAndDistance(
+        columns.timeMin[index] ?? Number.NaN,
+        columns.distanceKm[index] ?? Number.NaN,
+      ),
+    },
+  ];
+};
+
+/**
+ * ポインタの下のメッシュのカード。人口の値のあとに、最寄りの消防の施設と病院を、名前、時間、距離で出す。
+ * 最後の行は、消防の施設からこのメッシュまでと、このメッシュから病院までの時間の合計である。
+ * 走る時間だけの合計で、通報の受け付け、出場の準備、現場での活動の時間は入っていない。
+ */
 export const meshCard = (
   table: MeshTable,
+  nearest: MeshNearest,
   index: number,
-  facilities: readonly Facility[],
+  facilities: FacilitiesByKind,
 ): CardText => {
-  const facility = facilities[table.facilityIdx[index] ?? -1];
+  // 上の2行に出す分（四捨五入した値）を足す。もとの値を足してから丸めると、8 分と 9 分の合計が 18 分になることがある
+  const total =
+    Math.round(nearest.fire.timeMin[index] ?? Number.NaN) +
+    Math.round(nearest.medical.timeMin[index] ?? Number.NaN);
   return {
     title: `メッシュ ${table.code[index] ?? ""}`,
     subtitle: "",
     rows: [
-      ...VAR_KEYS.map((key) => {
+      ...MESH_CARD_VARS.map((key) => {
         const def = VARS[key];
         const value = columnOf(table, key)[index] ?? Number.NaN;
         return {
@@ -176,7 +253,12 @@ export const meshCard = (
           value: Number.isNaN(value) ? "—" : `${formatValue(def, value)} ${def.unit}`,
         };
       }),
-      { label: "最寄りの消防の施設", value: facility?.name ?? "—" },
+      ...nearestRows("fire", nearest, index, facilities),
+      ...nearestRows("medical", nearest, index, facilities),
+      {
+        label: "消防 → ここ → 病院の合計",
+        value: Number.isNaN(total) ? "—" : `${total} 分`,
+      },
     ],
   };
 };
