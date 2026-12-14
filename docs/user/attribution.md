@@ -253,6 +253,9 @@ GIS の形式や表の形式のデータベースとして使うときは、も�
 加工したものを、国が作ったかのように公表してはならない。
 もとのデータは、病院などからの報告をそのまま載せたもので、誤りや古い内容を含むことがある、と提供元は書いている。
 
+総所要時間に足している現場での活動の時間（20 分）は、総務省消防庁「令和7年版 救急・救助の現況」の第38図（令和6年中、全国）の値から決めた（[study-20.md](study-20.md) の「総所要時間の決め方」）。
+この資料から使っているのは、この数字だけである。
+
 長野県の「機能別医療機関の一覧」（第3期信州保健医療総合計画の別冊）は、使っていない。
 救急の機能の区分を持つ資料だが、オープンなライセンスが付いておらず、長野県公式ホームページは、掲載物を無断で複製、転用できないとしているからである。
 このため、病院は、救急の受け入れの有無で絞っていない。
@@ -290,6 +293,7 @@ OpenStreetMap の2つのページは、2026-11-24 にブラウザで開いて読
 - 国土数値情報ダウンロードサービスコンテンツ利用規約（旧国土情報利用約款準拠版）：<https://nlftp.mlit.go.jp/ksj/other/agreement_02.html>（2026-12-11 に読んだ）
 - 厚生労働省 医療情報ネットのオープンデータ：<https://www.mhlw.go.jp/stf/seisakunitsuite/bunya/kenkou_iryou/iryou/newpage_43373.html>（2026-12-14 に読んだ）
 - 厚生労働省 利用規約・リンク・著作権等：<https://www.mhlw.go.jp/chosakuken/index.html>（2026-12-14 に読んだ）
+- 総務省消防庁 令和7年版 救急・救助の現況（Ⅰ 救急編）：<https://www.fdma.go.jp/publication/rescue/items/kkkg_r07_01_kyukyu.pdf>（2026-12-14 に読んだ）
 - 長野県 第3期信州保健医療総合計画（「機能別医療機関の一覧」の掲載ページ）：<https://www.pref.nagano.lg.jp/kenko-fukushi/kenko/iryo/shisaku/3rdsogokeikaku.html>（2026-12-14 に読んだ）
 - 長野県公式ホームページのご利用にあたって：<https://www.pref.nagano.lg.jp/koho/kensei/koho/homepage/riyo.html>（2026-12-14 に読んだ）
 - 国土数値情報 行政区域データ（2024 年）：<https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2024.html>
