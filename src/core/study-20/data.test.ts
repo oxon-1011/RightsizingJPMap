@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { meshFillColors, NO_VALUE_COLOR, OFF_COLOR } from "./colors";
-import { hasLink, parseStudy20Manifest, STUDY20_DATA_DIR, study20DataUrl } from "./data";
+import {
+  hasLink,
+  hasTimeData,
+  isFacilityKind,
+  kindsOf,
+  parseStudy20Manifest,
+  STUDY20_DATA_DIR,
+  study20DataUrl,
+  TIME_MODE_LABELS,
+  TIME_MODES,
+} from "./data";
 import { BASE_YEAR, createTableSql, emptyNearestSql, meshTableSql, YEARS } from "./sql";
 import { VARS } from "./vars";
 
@@ -86,6 +96,70 @@ describe("parseStudy20Manifest", () => {
   });
 });
 
+describe("kindsOf", () => {
+  it("総所要時間には消防と病院の両方、ほかの時間にはその種類の施設だけが関わる", () => {
+    expect(kindsOf("total")).toEqual(["fire", "medical"]);
+    expect(kindsOf("fire")).toEqual(["fire"]);
+    expect(kindsOf("medical")).toEqual(["medical"]);
+  });
+
+  it("見る時間は3つで、どれにも、設定の選択肢に出す名前がある", () => {
+    expect(TIME_MODES).toEqual(["total", "fire", "medical"]);
+    for (const mode of TIME_MODES) {
+      expect(TIME_MODE_LABELS[mode]).not.toBe("");
+    }
+    expect(new Set(TIME_MODES.map((mode) => TIME_MODE_LABELS[mode])).size).toBe(TIME_MODES.length);
+  });
+
+  it("施設の種類は、消防と病院だけを受け付ける", () => {
+    expect(isFacilityKind("fire")).toBe(true);
+    expect(isFacilityKind("medical")).toBe(true);
+    expect(isFacilityKind("total")).toBe(false);
+    expect(isFacilityKind(null)).toBe(false);
+  });
+});
+
+describe("hasTimeData", () => {
+  // 消防のリンクテーブルは 1km と 500m にあり、病院のリンクテーブルは 1km にだけある
+  const parsed = parseStudy20Manifest({
+    ...MANIFEST,
+    links: [
+      ...MANIFEST.links,
+      {
+        mesh_size: "500m",
+        facility_kind: "fire",
+        nearest_file: "nearest_fire_500m.parquet",
+        road_network: "OpenStreetMap",
+      },
+    ],
+  });
+
+  it("消防からの時間と病院までの時間は、その種類のリンクテーブルがあれば出せる", () => {
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(hasTimeData(parsed.value, "1km", "fire")).toBe(true);
+    expect(hasTimeData(parsed.value, "1km", "medical")).toBe(true);
+    expect(hasTimeData(parsed.value, "500m", "fire")).toBe(true);
+    expect(hasTimeData(parsed.value, "500m", "medical")).toBe(false);
+  });
+
+  it("総所要時間は、消防と病院の両方のリンクテーブルがあるときだけ出せる", () => {
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(hasTimeData(parsed.value, "1km", "total")).toBe(true);
+    expect(hasTimeData(parsed.value, "500m", "total")).toBe(false);
+  });
+
+  it("リンクテーブルが1つもなければ、どの時間も出せない", () => {
+    const none = parseStudy20Manifest({ ...MANIFEST, links: [] });
+    expect(none.ok).toBe(true);
+    if (!none.ok) return;
+    for (const mode of TIME_MODES) {
+      expect(hasTimeData(none.value, "1km", mode)).toBe(false);
+    }
+  });
+});
+
 describe("study20DataUrl", () => {
   it("アプリの base の下の、検討ページのデータの置き場を指す", () => {
     expect(study20DataUrl("https://example.test/RightsizingJPMap/", "manifest.json")).toBe(
@@ -122,7 +196,7 @@ describe("SQL の組み立て", () => {
 
 describe("meshFillColors", () => {
   it("条件を満たすメッシュを階級の色で、満たさないメッシュと値なしをグレーで塗る", () => {
-    const { classification } = VARS.time;
+    const { classification } = VARS.fire;
     const colors = meshFillColors(
       Float32Array.of(3, 45, Number.NaN, 3),
       classification,

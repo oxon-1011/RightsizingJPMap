@@ -1,8 +1,10 @@
 // 中央の列。地図と、その上に重ねる凡例、矩形の選択の切り替え、ポインタの下のメッシュと施設のカードを置く。
 
 import { study, useStudyHover, useStudyStore } from "../../app/study-20/instance";
-import { withSettings } from "../../core/study-20/state";
-import { isVarKey, VAR_KEYS, VARS, varShortLabel } from "../../core/study-20/vars";
+import { FACILITY_KIND_NOUNS, FACILITY_KINDS, kindsOf } from "../../core/study-20/data";
+import { FACILITY_MARK_URLS } from "../../core/study-20/marks";
+import { colorVarsOf, withSettings } from "../../core/study-20/state";
+import { isTimeVar, isVarKey, VARS } from "../../core/study-20/vars";
 import { Button } from "../dads/Button";
 import { Select } from "../dads/Select";
 import { Legend } from "../Legend";
@@ -17,9 +19,9 @@ const attachMapElement = (el: HTMLDivElement | null) => {
 };
 
 const MapLegend = () => {
-  const colorBy = useStudyStore((s) => s.state.settings.colorBy);
-  const facilityKind = useStudyStore((s) => s.state.settings.facilityKind);
-  const noTime = useStudyStore((s) => s.data !== null && !s.data.hasTime);
+  const settings = useStudyStore((s) => s.state.settings);
+  const hasTime = useStudyStore((s) => s.data?.hasTime ?? null);
+  const { colorBy } = settings;
   const def = VARS[colorBy];
   return (
     <div className="flex w-60 flex-col gap-2 rounded-8 bg-white p-3 shadow-2">
@@ -33,9 +35,9 @@ const MapLegend = () => {
           if (isVarKey(key)) study.update((s) => withSettings(s, { colorBy: key }));
         }}
       >
-        {VAR_KEYS.map((key) => (
-          <option key={key} value={key} disabled={key === "time" && noTime}>
-            {varShortLabel(key, facilityKind)}（{VARS[key].unit}）
+        {colorVarsOf(settings).map((key) => (
+          <option key={key} value={key} disabled={isTimeVar(key) && hasTime?.[key] === false}>
+            {VARS[key].shortLabel}（{VARS[key].unit}）
           </option>
         ))}
       </Select>
@@ -47,6 +49,15 @@ const MapLegend = () => {
         <span className="size-3 shrink-0 bg-solid-gray-200" aria-hidden={true} />
         条件を満たさないメッシュ
       </p>
+      {/* 施設の印は、種類を形で見分ける。地図に出している種類だけを書く */}
+      <ul className="flex flex-wrap gap-x-3 gap-y-1 border-solid-gray-200 border-t pt-2 text-oln-14N-100 text-solid-gray-600">
+        {kindsOf(settings.timeMode).map((kind) => (
+          <li key={kind} className="flex items-center gap-1">
+            <img className="size-4 shrink-0" src={FACILITY_MARK_URLS[kind].normal} alt="" />
+            {FACILITY_KIND_NOUNS[kind]}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 };
@@ -56,19 +67,33 @@ const HoverCards = () => {
   const mesh = useStudyHover((s) => s.mesh);
   const hovered = useStudyHover((s) => s.facility);
   const data = useStudyStore((s) => s.data);
-  const base = useStudyStore((s) => s.base);
   const result = useStudyStore((s) => s.result);
-  const facilities = useStudyStore((s) => s.facilities);
   const facilitiesByKind = useStudyStore((s) => s.facilitiesByKind);
   const selected = useStudyStore((s) => s.state.clauses.facilities);
-  if (data === null || base === null || result === null) return null;
-  // ポインタを置いている施設を先にし、なければ、最後に選んだ施設を出したままにする
-  const facility = facilities[hovered ?? selected?.[selected.length - 1] ?? -1];
+  if (data === null || result === null) return null;
+  // ポインタを置いている施設を出す。置いていなければ、種類ごとに、最後に選んだ施設を出したままにする
+  const refs =
+    hovered !== null
+      ? [hovered]
+      : FACILITY_KINDS.flatMap((kind) => {
+          const idx = selected[kind]?.at(-1);
+          return idx === undefined ? [] : [{ kind, idx }];
+        });
   return (
     <>
-      {facility !== undefined && <Card text={facilityCard(facility, result, data.hasTime)} />}
+      {refs.map(({ kind, idx }) => {
+        const facility = facilitiesByKind[kind][idx];
+        return (
+          facility !== undefined && (
+            <Card
+              key={`${kind}:${idx}`}
+              text={facilityCard(facility, result, data.hasTime[kind])}
+            />
+          )
+        );
+      })}
       {mesh >= 0 && mesh < data.table.length && (
-        <Card text={meshCard(data.table, base.nearest, mesh, facilitiesByKind)} />
+        <Card text={meshCard(data.table, mesh, facilitiesByKind)} />
       )}
     </>
   );

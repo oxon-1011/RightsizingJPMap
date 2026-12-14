@@ -20,11 +20,10 @@ export type NearestColumns = {
 export type MeshNearest = Readonly<Record<FacilityKind, NearestColumns>>;
 
 /**
- * メッシュの表。列は型付き配列で、どれも長さは length、順序はメッシュコードの昇順である。
+ * 問い合わせの結果。列は型付き配列で、どれも長さは length、順序はメッシュコードの昇順である。
  * 値のない欄は NaN、最寄りの施設がない欄は -1 にする。
- * timeMin と facilityIdx は、画面で選んだ種類の施設のものである（meshTableOf が選ぶ）。
  */
-export type MeshTable = {
+export type MeshBase = {
   readonly length: number;
   readonly code: Uint32Array;
   /** メッシュの中心 */
@@ -36,23 +35,40 @@ export type MeshTable = {
   readonly changePct: Float32Array;
   /** 高齢化率（%）。年齢の区分の合計が 0 のメッシュは NaN */
   readonly agingPct: Float32Array;
-  /** 最寄りの施設との間の時間（分）。リンクテーブルがなければ、すべて NaN */
-  readonly timeMin: Float32Array;
-  /** 最寄りの施設の番号（施設の表の添字）。なければ -1 */
-  readonly facilityIdx: Int16Array;
-};
-
-/** 問い合わせの結果。施設の種類によらない列と、種類ごとの最寄りの施設を持つ */
-export type MeshBase = Omit<MeshTable, "timeMin" | "facilityIdx"> & {
+  /** 種類ごとの、最寄りの施設 */
   readonly nearest: MeshNearest;
 };
 
-/** 選んだ種類の施設の時間と番号を持つ、メッシュの表を作る。列は写さず、同じ配列を指す */
-export const meshTableOf = ({ nearest, ...common }: MeshBase, kind: FacilityKind): MeshTable => ({
-  ...common,
-  timeMin: nearest[kind].timeMin,
-  facilityIdx: nearest[kind].idx,
+/**
+ * 現場での活動の時間（分）。現場に着いてから現場を出るまでで、どのメッシュにも同じ値を足す。
+ * 総務省消防庁「令和7年版 救急・救助の現況」の第38図（令和6年中、全国）の、現場到着から接触までの 1.3 分、
+ * 接触から車内収容までの 6.8 分、車内収容から現場出発までの 12.2 分を足した 20.3 分を、分の単位に丸めた。
+ * 長野県だけの値は、公表されていない。
+ */
+export const ON_SCENE_MIN = 20;
+
+/**
+ * 総所要時間（分）。消防の施設からメッシュまでの時間、現場での活動の時間、メッシュから病院までの時間の合計である。
+ * 消防の施設を出てから病院に着くまでにあたる。通報から出場までと、病院に着いてから引き継ぐまでは入らない。
+ * どちらかの時間がないメッシュは NaN にする。
+ */
+export const totalMinOf = ({ fire, medical }: MeshNearest): Float32Array =>
+  fire.timeMin.map((time, i) => time + ON_SCENE_MIN + (medical.timeMin[i] ?? Number.NaN));
+
+/** メッシュの表。問い合わせの結果に、総所要時間の列を足したもの */
+export type MeshTable = MeshBase & {
+  /** 総所要時間（分）。消防か病院のどちらかの時間がないメッシュは NaN */
+  readonly totalMin: Float32Array;
+};
+
+/** 問い合わせの結果から、メッシュの表を作る。もとの列は写さず、同じ配列を指す */
+export const meshTableOf = (base: MeshBase): MeshTable => ({
+  ...base,
+  totalMin: totalMinOf(base.nearest),
 });
+
+/** 施設の種類と番号の組。番号は、種類ごとの施設の表の添字である */
+export type FacilityRef = { readonly kind: FacilityKind; readonly idx: number };
 
 /** 消防の施設の種別（もとのデータの facility_kind） */
 export type FireFacilityType = "hq" | "fire_station" | "branch" | "sub_office";
@@ -65,7 +81,7 @@ export const FIRE_FACILITY_TYPE_LABELS: Readonly<Record<FireFacilityType, string
 };
 
 type FacilityCommon = {
-  /** 施設の表の添字。メッシュの表の facilityIdx と対応する */
+  /** 施設の表の添字。メッシュの表の最寄りの施設の番号（nearest の idx）と対応する */
   readonly idx: number;
   readonly name: string;
   readonly lon: number;
@@ -222,7 +238,7 @@ const hospitalFromRow = (row: Row, index: number): Result<Hospital, string> => {
 
 /**
  * 問い合わせ（sql.ts の FACILITIES_SQL）の結果の行から、施設の表を作る。
- * 行は施設の番号の順で、番号は 0 からの連番でなければならない（メッシュの表の facilityIdx が添字として使う）。
+ * 行は施設の番号の順で、番号は 0 からの連番でなければならない（メッシュの表の最寄りの施設の番号を、添字として使う）。
  */
 export const facilitiesFromRows = (
   kind: FacilityKind,

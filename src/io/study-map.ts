@@ -1,79 +1,83 @@
 // 検討ページ（study-20）の地図に重ねるもの。地図そのものは map.ts の startMap で作り、ここは次のことだけを扱う。
-// - メッシュの塗り、施設の点、選んだ矩形の deck.gl のレイヤー
+// - メッシュの塗り、施設の印、選んだ矩形の deck.gl のレイヤー
 // - ドラッグでの矩形の選択（Shift + ドラッグと、「範囲で選ぶ」を押している間のドラッグ）
 
-import { PolygonLayer, ScatterplotLayer } from "@deck.gl/layers";
+import { IconLayer, PolygonLayer } from "@deck.gl/layers";
 import type { Rgba } from "../core/classify/color";
 import type { MeshLayerSpec } from "../core/render/mesh";
 import { err, ok, type Result } from "../core/result";
 import type { GeoBox } from "../core/study-20/crossfilter";
+import { FACILITY_KINDS, type FacilityKind } from "../core/study-20/data";
+import { FACILITY_MARK_SIZE, type FacilityMarkUrls } from "../core/study-20/marks";
+import type { FacilityRef } from "../core/study-20/mesh-table";
 import { meshLayer } from "./deck-layers";
 import type { MapError, MapHandle } from "./map";
 
-/** 施設の点の deck.gl のレイヤーの ID。ポインタの知らせ（watchPointer）の feature.layerId と比べる */
-export const STUDY_FACILITY_LAYER_ID = "study-facilities";
+/** 施設の印の deck.gl のレイヤーの ID。種類ごとに1つある */
+const facilityLayerId = (kind: FacilityKind): string => `study-facilities-${kind}`;
+
+/** レイヤーの ID から、施設の種類を引く。施設の印のレイヤーでなければ null。ポインタの知らせ（watchPointer）の feature.layerId に使う */
+export const facilityKindOfLayer = (layerId: string): FacilityKind | null =>
+  FACILITY_KINDS.find((kind) => facilityLayerId(kind) === layerId) ?? null;
 
 const BOX_LAYER_ID = "study-box";
+
+/** 施設の位置。経度、緯度の順 */
+export type FacilityPoint = readonly [number, number];
+
+/** 1つの種類の施設の印 */
+export type FacilityMarks = {
+  readonly kind: FacilityKind;
+  /** 添字は施設の番号。選択だけを変えたときは、前と同じ配列を渡す */
+  readonly points: readonly FacilityPoint[];
+  readonly selected: readonly number[];
+  /** ポインタを置いている施設。なければ null */
+  readonly hovered: number | null;
+  readonly icons: FacilityMarkUrls;
+};
 
 export type StudyLayers = {
   readonly mesh: MeshLayerSpec;
   /** メッシュの塗りの不透明度（0〜1） */
   readonly meshOpacity: number;
-  readonly facilities: {
-    /** 経度と緯度を交互に並べた配列。添字は施設の番号 */
-    readonly positions: Float64Array;
-    readonly selected: readonly number[];
-    /** ポインタを置いている施設。なければ null */
-    readonly hovered: number | null;
-  };
+  /** 種類ごとの施設の印。あとのものを上に描く */
+  readonly facilities: readonly FacilityMarks[];
   /** 選んだ矩形。なければ null */
   readonly box: GeoBox | null;
-  readonly colors: {
-    readonly facility: Rgba;
-    /** 選んだ施設と、矩形の枠の色 */
-    readonly accent: Rgba;
-  };
+  /** 矩形の枠の色 */
+  readonly boxColor: Rgba;
 };
 
-type PointData = {
-  readonly length: number;
-  readonly attributes: { readonly getPosition: { readonly value: Float64Array; readonly size: 2 } };
-};
+/** 印の大きさ（画素）。ふだん、選んだ施設、ポインタを置いた施設の順に大きくする */
+const MARK_SIZE = { normal: 13, selected: 17, hovered: 20 } as const;
 
-/** 同じ座標の配列には同じ data を返し、選択だけを変えたときに座標を転送し直させない */
-const pointDataCache = new WeakMap<Float64Array, PointData>();
-
-const pointData = (positions: Float64Array): PointData => {
-  const cached = pointDataCache.get(positions);
-  if (cached !== undefined) return cached;
-  const data: PointData = {
-    length: positions.length / 2,
-    attributes: { getPosition: { value: positions, size: 2 } },
-  };
-  pointDataCache.set(positions, data);
-  return data;
-};
-
-const deckColor = ([r, g, b, a]: Rgba): [number, number, number, number] => [r, g, b, a];
-
-const facilityLayer = (
-  { positions, selected, hovered }: StudyLayers["facilities"],
-  colors: StudyLayers["colors"],
-): ScatterplotLayer<PointData> => {
+const facilityLayer = ({
+  kind,
+  points,
+  selected,
+  hovered,
+  icons,
+}: FacilityMarks): IconLayer<FacilityPoint> => {
   const chosen = new Set(selected);
   const key = `${selected.join(",")}|${hovered ?? ""}`;
-  return new ScatterplotLayer<PointData>({
-    id: STUDY_FACILITY_LAYER_ID,
+  return new IconLayer<FacilityPoint>({
+    id: facilityLayerId(kind),
     pickable: true,
-    data: pointData(positions),
-    getFillColor: (_, { index }) => deckColor(chosen.has(index) ? colors.accent : colors.facility),
-    getRadius: (_, { index }) => (index === hovered ? 7 : chosen.has(index) ? 6 : 4),
-    radiusUnits: "pixels",
-    stroked: true,
-    getLineColor: [255, 255, 255, 255],
-    getLineWidth: 1.5,
-    lineWidthUnits: "pixels",
-    updateTriggers: { getFillColor: key, getRadius: key },
+    data: points,
+    getPosition: ([lon, lat]) => [lon, lat],
+    getIcon: (_, { index }) => ({
+      url: chosen.has(index) ? icons.selected : icons.normal,
+      width: FACILITY_MARK_SIZE,
+      height: FACILITY_MARK_SIZE,
+    }),
+    getSize: (_, { index }) =>
+      index === hovered
+        ? MARK_SIZE.hovered
+        : chosen.has(index)
+          ? MARK_SIZE.selected
+          : MARK_SIZE.normal,
+    sizeUnits: "pixels",
+    updateTriggers: { getIcon: key, getSize: key },
   });
 };
 
@@ -100,7 +104,7 @@ const boxLayer = (box: GeoBox, accent: Rgba): PolygonLayer<readonly (readonly nu
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
- * 検討ページのレイヤーを差し替える。メッシュは背景地図の道路と地名の下に、矩形と施設の点はいちばん上に描く。
+ * 検討ページのレイヤーを差し替える。メッシュは背景地図の道路と地名の下に、矩形と施設の印はいちばん上に描く。
  * 条件や塗る変数だけを変えたときは、前と同じ geometry で色だけを変えた MeshLayerSpec を渡す（map.ts の setOverlayLayers と同じ）。
  */
 export const setStudyLayers = (handle: MapHandle, layers: StudyLayers): Result<void, MapError> => {
@@ -108,8 +112,8 @@ export const setStudyLayers = (handle: MapHandle, layers: StudyLayers): Result<v
     handle.overlay.setProps({
       layers: [
         meshLayer(layers.mesh, handle.insertBefore.choropleth, layers.meshOpacity),
-        ...(layers.box === null ? [] : [boxLayer(layers.box, layers.colors.accent)]),
-        facilityLayer(layers.facilities, layers.colors),
+        ...(layers.box === null ? [] : [boxLayer(layers.box, layers.boxColor)]),
+        ...layers.facilities.map(facilityLayer),
       ],
     });
     return ok(undefined);
@@ -119,23 +123,23 @@ export const setStudyLayers = (handle: MapHandle, layers: StudyLayers): Result<v
 };
 
 /**
- * 施設の点を押したことを知らせる。返した関数で知らせるのをやめる。
+ * 施設の印を押したことを知らせる。返した関数で知らせるのをやめる。
  * 矩形を選ぶ操作（Shift を押している間と、isBoxMode が true を返す間。watchBoxSelect と同じ条件）のクリックは知らせない。
  * deck.gl は、ポインタのイベントから自分でクリックを判定するので、watchBoxSelect が mousedown を止めても、ここには届く。
  */
 export const watchFacilityClick = (
   handle: MapHandle,
   isBoxMode: () => boolean,
-  listener: (facilityIdx: number) => void,
+  listener: (facility: FacilityRef) => void,
 ): (() => void) => {
   handle.overlay.setProps({
     onClick: (info, event) => {
       const source: unknown = event.srcEvent;
       const shift = source instanceof MouseEvent && source.shiftKey;
       if (shift || isBoxMode()) return;
-      if (info.picked && info.layer?.id === STUDY_FACILITY_LAYER_ID && info.index >= 0) {
-        listener(info.index);
-      }
+      if (!info.picked || info.layer === null || info.layer === undefined || info.index < 0) return;
+      const kind = facilityKindOfLayer(info.layer.id);
+      if (kind !== null) listener({ kind, idx: info.index });
     },
   });
   return () => handle.overlay.setProps({ onClick: null });

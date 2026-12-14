@@ -1,18 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { crossfilter, meshDataOf, NO_CLAUSES } from "../../core/study-20/crossfilter";
-import type {
-  FacilitiesByKind,
-  FireFacility,
-  Hospital,
-  MeshNearest,
-  MeshTable,
+import {
+  type CrossfilterOptions,
+  crossfilter,
+  meshDataOf,
+  NO_CLAUSES,
+} from "../../core/study-20/crossfilter";
+import {
+  type FacilitiesByKind,
+  type FireFacility,
+  type Hospital,
+  type MeshBase,
+  meshTableOf,
 } from "../../core/study-20/mesh-table";
 import { facilityCard, kpis, markerAt, meshCard, rankRows } from "./view";
 
 const NaN_ = Number.NaN;
 
-// 4 メッシュ、3 施設。施設 0 が 2 メッシュ（人口 100 と 300）、施設 1 が 1 メッシュ（600）、最後のメッシュは施設なし
-const table: MeshTable = {
+// 4 メッシュ、消防の施設が 3 つ、病院が 2 つ。
+// 消防の施設 0 が 2 メッシュ（人口 100 と 300）、施設 1 が 1 メッシュ（600）、最後のメッシュは施設なし。
+// 病院 0 が 1 メッシュ（100）、病院 1 が 2 メッシュ（300 と 600）、最後のメッシュは病院なし
+const base: MeshBase = {
   length: 4,
   code: Uint32Array.of(1, 2, 3, 4),
   lon: Float64Array.of(138, 138.1, 138.2, 138.3),
@@ -20,23 +27,22 @@ const table: MeshTable = {
   pop: Float32Array.of(100, 300, 600, 50),
   changePct: Float32Array.of(-10, -60, 5, NaN_),
   agingPct: Float32Array.of(30, 55, 25, NaN_),
-  timeMin: Float32Array.of(5, 25, 8, NaN_),
-  facilityIdx: Int16Array.of(0, 0, 1, -1),
+  nearest: {
+    fire: {
+      timeMin: Float32Array.of(5, 25, 8.4, NaN_),
+      distanceKm: Float32Array.of(2.5, 18.04, 4, NaN_),
+      idx: Int16Array.of(0, 0, 1, -1),
+    },
+    medical: {
+      timeMin: Float32Array.of(12, 40.4, 9.4, NaN_),
+      distanceKm: Float32Array.of(6, 31.26, 1.2, NaN_),
+      idx: Int16Array.of(0, 1, 1, -1),
+    },
+  },
 };
 
-// 最寄りの病院。メッシュ 0 と 1 は病院 0、メッシュ 2 は病院 1、最後のメッシュは病院なし
-const nearest: MeshNearest = {
-  fire: {
-    timeMin: table.timeMin,
-    distanceKm: Float32Array.of(2.5, 18.04, 4, NaN_),
-    idx: table.facilityIdx,
-  },
-  medical: {
-    timeMin: Float32Array.of(12, 40.4, 3, NaN_),
-    distanceKm: Float32Array.of(6, 31.26, 1.2, NaN_),
-    idx: Int16Array.of(0, 0, 1, -1),
-  },
-};
+// 総所要時間の列は、本物の関数に作らせる。37、85.4、37.8 分と、値なしになる
+const table = meshTableOf(base);
 
 const hospital = (idx: number, patch: Partial<Hospital> = {}): Hospital => ({
   kind: "medical",
@@ -70,22 +76,25 @@ const facilities = [
   facility(2, { name: "南部消防署", hqName: "B 消防本部", ambulances: null, ambulancesAsOf: null }),
 ];
 
-const byKind: FacilitiesByKind = { fire: facilities, medical: [hospital(0), hospital(1)] };
+const hospitals = [hospital(0), hospital(1)];
 
-const options = {
-  scatterX: "time",
+const byKind: FacilitiesByKind = { fire: facilities, medical: hospitals };
+
+const options: CrossfilterOptions = {
+  scatterX: "fire",
   scatterY: "change",
   weightByPop: true,
+  thresholdVar: "fire",
   thresholdMin: 20,
-  facilityCount: facilities.length,
-} as const;
+  facilityCounts: { fire: facilities.length, medical: hospitals.length },
+};
 
 const data = meshDataOf(table);
 const all = crossfilter(data, NO_CLAUSES, options);
-// 時間が 20 分以上のメッシュ（2 番めだけ）に絞る
+// 消防からの時間が 20 分以上のメッシュ（2 番めだけ）に絞る
 const far = crossfilter(
   data,
-  { ...NO_CLAUSES, ranges: { ...NO_CLAUSES.ranges, time: [10, 30] } },
+  { ...NO_CLAUSES, ranges: { ...NO_CLAUSES.ranges, fire: [10, 30] } },
   options,
 );
 
@@ -104,29 +113,55 @@ describe("kpis", () => {
     expect(kpis(all, 30, true, "medical")[2]?.label).toBe("うち、病院まで 30 分以上の人口");
   });
 
+  it("総所要時間では、見出しを「総所要時間が」にし、総所要時間がしきい値以上の人口を出す", () => {
+    // 総所要時間が 40 分以上のメッシュは、85.4 分の 2 番めだけ
+    const byTotal = crossfilter(data, NO_CLAUSES, {
+      ...options,
+      thresholdVar: "total",
+      thresholdMin: 40,
+    });
+    const over = kpis(byTotal, 40, true, "total")[2];
+    expect(over?.label).toBe("うち、総所要時間が 40 分以上の人口");
+    expect(over?.value).toBe("300 人");
+    expect(over?.note).toBe("条件を満たす人口の 28.6%。条件なしでは 300 人");
+  });
+
   it("時間のデータがなければ、しきい値以上の人口を出さない", () => {
     expect(kpis(all, 20, false, "fire")[2]?.value).toBe("—");
+    expect(kpis(all, 40, false, "total")[2]).toEqual({
+      label: "うち、総所要時間が 40 分以上の人口",
+      value: "—",
+      note: "このメッシュの大きさでは、この時間のデータがない",
+    });
   });
 });
 
 describe("rankRows", () => {
   it("ほかの条件を満たす人口の多い順に並べ、同じ名前の署には消防本部の名前を添える", () => {
-    const rows = rankRows(facilities, all, [], 2);
+    const rows = rankRows(facilities, all.facilities.fire.pop, [], 2);
     expect(rows.map((r) => r.key)).toEqual([1, 0]);
     expect(rows[0]).toMatchObject({ label: "南部消防署（A 消防本部）", all: 600, pass: 600 });
     expect(rows[1]).toMatchObject({ label: "第0消防署", all: 400, pass: 400, selected: false });
   });
 
   it("条件を当てると、満たす分の順に並べ替える", () => {
-    const rows = rankRows(facilities, far, [], 2);
+    const rows = rankRows(facilities, far.facilities.fire.pop, [], 2);
     expect(rows.map((r) => r.key)).toEqual([0, 1]);
     expect(rows[0]).toMatchObject({ all: 400, pass: 300 });
   });
 
   it("選んでいる施設は、順位が下でも末尾に足す", () => {
-    const rows = rankRows(facilities, all, [2], 1);
+    const rows = rankRows(facilities, all.facilities.fire.pop, [2], 1);
     expect(rows.map((r) => r.key)).toEqual([1, 2]);
     expect(rows[1]?.selected).toBe(true);
+  });
+
+  it("病院の棒は、病院の集計を渡して作る。メッシュの数の集計も、同じ並べ方にする", () => {
+    const byPop = rankRows(hospitals, far.facilities.medical.pop, [], 2);
+    expect(byPop.map((r) => r.key)).toEqual([1, 0]);
+    expect(byPop[0]).toMatchObject({ label: "第1病院", all: 900, pass: 300, selected: false });
+    const byMeshes = rankRows(hospitals, all.facilities.medical.meshes, [], 2);
+    expect(byMeshes[0]).toMatchObject({ key: 1, all: 2, pass: 2 });
   });
 });
 
@@ -145,6 +180,20 @@ describe("facilityCard", () => {
       label: "救急車",
       value: "台数は不明",
     });
+  });
+
+  it("病院の集計は、病院が最寄りのメッシュで数える", () => {
+    // 病院 1 が最寄りなのは 2、3 番め（人口 300 と 600）。条件を満たすのは 2 番めだけ
+    const card = facilityCard(hospital(1), far, true);
+    expect(card.title).toBe("第1病院");
+    expect(card.rows.map((r) => r.value)).toEqual([
+      "長野県長野市1-1",
+      "120 床",
+      "2",
+      "1",
+      "900 人",
+      "300 人",
+    ]);
   });
 
   it("時間のデータがなければ、最寄りのメッシュの集計を出さない", () => {
@@ -175,17 +224,19 @@ describe("facilityCard", () => {
 });
 
 describe("meshCard", () => {
-  it("人口の値のあとに、最寄りの消防の施設と病院の名前、時間、距離と、時間の合計を並べる", () => {
-    const card = meshCard(table, nearest, 1, byKind);
+  it("人口の値のあとに、最寄りの消防の施設、現場での活動、最寄りの病院、総所要時間を並べる", () => {
+    const card = meshCard(table, 1, byKind);
+    expect(card.title).toBe("メッシュ 2");
     expect(card.rows.map((r) => r.label)).toEqual([
       "人口",
       "人口の変化率",
       "高齢化率",
       "最寄りの消防の施設",
       "そこからここまで",
+      "現場での活動",
       "最寄りの病院",
       "ここからそこまで",
-      "消防 → ここ → 病院の合計",
+      "総所要時間",
     ]);
     expect(card.rows.map((r) => r.value)).toEqual([
       "300 人",
@@ -193,44 +244,89 @@ describe("meshCard", () => {
       "55 %",
       "第0消防署",
       "25 分、18.0 km",
-      "第0病院",
+      "20 分（固定）",
+      "第1病院",
       "40 分、31.3 km",
-      "65 分",
+      "85 分",
     ]);
   });
 
-  it("同じ名前の署には、消防本部の名前を添える", () => {
-    expect(meshCard(table, nearest, 2, byKind).rows[3]?.value).toBe("南部消防署（A 消防本部）");
+  it("施設の名前の行だけを、見出しの下に値を置く行にする", () => {
+    const stacked = meshCard(table, 1, byKind).rows.filter((r) => r.stacked === true);
+    expect(stacked.map((r) => r.label)).toEqual(["最寄りの消防の施設", "最寄りの病院"]);
   });
 
-  it("値のない欄は — にする。どちらかの時間がなければ、合計も出さない", () => {
-    expect(meshCard(table, nearest, 3, byKind).rows.map((r) => r.value)).toEqual([
+  it("同じ名前の署には、消防本部の名前を添える", () => {
+    expect(meshCard(table, 2, byKind).rows[3]?.value).toBe("南部消防署（A 消防本部）");
+  });
+
+  it("総所要時間は、上の行に出した分（四捨五入した値）に、現場での活動の 20 分を足す", () => {
+    // 8.4 分と 9.4 分。もとの値を足すと 37.8 分だが、行に出した 8 分と 9 分を足して 37 分にする
+    const values = meshCard(table, 2, byKind).rows.map((r) => r.value);
+    expect(values.slice(4)).toEqual([
+      "8 分、4.0 km",
+      "20 分（固定）",
+      "第1病院",
+      "9 分、1.2 km",
+      "37 分",
+    ]);
+    expect(Math.round(table.totalMin[2] ?? NaN_)).toBe(38);
+  });
+
+  it("値のない欄は — にする。どちらかの時間がなければ、総所要時間も出さない", () => {
+    expect(meshCard(table, 3, byKind).rows.map((r) => r.value)).toEqual([
       "50 人",
       "—",
       "—",
       "—",
       "—",
+      "20 分（固定）",
       "—",
       "—",
       "—",
     ]);
-    const fireOnly: MeshNearest = {
-      ...nearest,
-      medical: {
-        timeMin: new Float32Array(4).fill(NaN_),
-        distanceKm: new Float32Array(4).fill(NaN_),
-        idx: new Int16Array(4).fill(-1),
+    const fireOnly = meshTableOf({
+      ...base,
+      nearest: {
+        fire: base.nearest.fire,
+        medical: {
+          timeMin: new Float32Array(4).fill(NaN_),
+          distanceKm: new Float32Array(4).fill(NaN_),
+          idx: new Int16Array(4).fill(-1),
+        },
       },
-    };
-    const rows = meshCard(table, fireOnly, 1, byKind).rows.map((r) => r.value);
-    expect(rows.slice(3)).toEqual(["第0消防署", "25 分、18.0 km", "—", "—", "—"]);
+    });
+    const rows = meshCard(fireOnly, 1, byKind).rows.map((r) => r.value);
+    expect(rows.slice(3)).toEqual(["第0消防署", "25 分、18.0 km", "20 分（固定）", "—", "—", "—"]);
+    const medicalOnly = meshTableOf({
+      ...base,
+      nearest: {
+        fire: {
+          timeMin: new Float32Array(4).fill(NaN_),
+          distanceKm: new Float32Array(4).fill(NaN_),
+          idx: new Int16Array(4).fill(-1),
+        },
+        medical: base.nearest.medical,
+      },
+    });
+    expect(
+      meshCard(medicalOnly, 1, byKind)
+        .rows.map((r) => r.value)
+        .slice(3),
+    ).toEqual(["—", "—", "20 分（固定）", "第1病院", "40 分、31.3 km", "—"]);
   });
 });
 
 describe("markerAt", () => {
   it("メッシュの値の位置を、ビンの単位で返す。メッシュか値がなければ null", () => {
-    expect(markerAt(table, "time", 1)).toBe(12.5);
-    expect(markerAt(table, "time", 3)).toBeNull();
-    expect(markerAt(table, "time", -1)).toBeNull();
+    expect(markerAt(table, "fire", 1)).toBe(12.5);
+    expect(markerAt(table, "fire", 3)).toBeNull();
+    expect(markerAt(table, "fire", -1)).toBeNull();
+  });
+
+  it("総所要時間の位置は、20 分から始まる軸の上で返す", () => {
+    // 85.4 分は、(85.4 - 20) / 2 = 32.7 番めのビンの位置
+    expect(markerAt(table, "total", 1)).toBeCloseTo(32.7, 4);
+    expect(markerAt(table, "total", 3)).toBeNull();
   });
 });

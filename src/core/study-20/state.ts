@@ -2,49 +2,81 @@
 // 持つのは、もとになる状態（設定と条件）だけである。集計の結果や色は、ここから導く。
 
 import { type Clauses, type GeoBox, type MeshData, NO_CLAUSES } from "./crossfilter";
-import { FACILITY_KIND_NOUNS, type FacilityKind, type MeshSize } from "./data";
-import type { Facility } from "./mesh-table";
+import {
+  FACILITY_KIND_NOUNS,
+  FACILITY_KINDS,
+  type FacilityKind,
+  hasTimeData,
+  kindsOf,
+  type MeshSize,
+  type Study20Manifest,
+  TIME_MODES,
+  type TimeMode,
+} from "./data";
+import type { FacilitiesByKind, FacilityRef } from "./mesh-table";
 import {
   type BinRange,
   binRangeOf,
   formatBinRange,
+  isTimeVar,
   VAR_KEYS,
   VARS,
   type VarKey,
-  varLabel,
 } from "./vars";
 
 export type Settings = {
   readonly year: number;
   readonly meshSize: MeshSize;
-  readonly facilityKind: FacilityKind;
+  /**
+   * 見る時間。時間のヒストグラム、しきい値以上の人口、地図を時間で塗るときの変数が、この時間になる。
+   * 地図には、この時間に関わる種類の施設（総所要時間なら、消防と病院の両方）の印を出す。
+   */
+  readonly timeMode: TimeMode;
   /** 時間のしきい値（分）。「しきい値以上のメッシュの人口」に使う */
   readonly thresholdMin: number;
   /** ヒストグラムと散布図で、メッシュの数の代わりに人口を数える */
   readonly weightByPop: boolean;
-  /** 地図を塗る変数 */
+  /** 地図を塗る変数。時間の変数は、見る時間と同じものだけを選べる */
   readonly colorBy: VarKey;
   readonly scatterX: VarKey;
   readonly scatterY: VarKey;
+  /** 総所要時間を見ている間に、施設ごとの棒に出す施設の種類 */
+  readonly rankKind: FacilityKind;
+};
+
+/** 見る時間ごとの、しきい値の選択肢（分）と、はじめの値 */
+export const THRESHOLDS: Readonly<
+  Record<TimeMode, { readonly options: readonly number[]; readonly initial: number }>
+> = {
+  // 総所要時間は、現場での活動の 20 分を含む。40 分は、長野県の病院収容所要時間の平均（40.5 分）に近い
+  total: { options: [30, 35, 40, 50, 60, 90], initial: 40 },
+  fire: { options: [5, 10, 15, 20, 30, 45], initial: 20 },
+  medical: { options: [5, 10, 15, 20, 30, 45], initial: 20 },
 };
 
 export const DEFAULT_SETTINGS: Settings = {
   year: 2050,
   meshSize: "1km",
-  facilityKind: "fire",
-  thresholdMin: 20,
+  timeMode: "total",
+  thresholdMin: THRESHOLDS.total.initial,
   weightByPop: true,
-  colorBy: "time",
-  scatterX: "time",
-  scatterY: "change",
+  colorBy: "total",
+  scatterX: "fire",
+  scatterY: "medical",
+  rankKind: "fire",
 };
-
-/** しきい値の選択肢（分） */
-export const THRESHOLDS_MIN = [5, 10, 15, 20, 30, 45] as const;
 
 export type StudyState = { readonly settings: Settings; readonly clauses: Clauses };
 
 export const INITIAL_STATE: StudyState = { settings: DEFAULT_SETTINGS, clauses: NO_CLAUSES };
+
+/** 施設ごとの棒に出す施設の種類。総所要時間を見ている間は選んだ種類、ほかは、見ている時間の施設である */
+export const rankKindOf = (settings: Settings): FacilityKind =>
+  settings.timeMode === "total" ? settings.rankKind : settings.timeMode;
+
+/** 地図を塗る変数の選択肢。時間は、見ている時間だけにする */
+export const colorVarsOf = (settings: Settings): readonly VarKey[] =>
+  VAR_KEYS.filter((key) => !isTimeVar(key) || key === settings.timeMode);
 
 export const withRange = (clauses: Clauses, key: VarKey, range: BinRange | null): Clauses => ({
   ...clauses,
@@ -58,74 +90,128 @@ export const withScatter = (clauses: Clauses, scatter: Clauses["scatter"]): Clau
 
 export const withGeo = (clauses: Clauses, geo: GeoBox | null): Clauses => ({ ...clauses, geo });
 
-/** 施設の選択を切り替える。選んだ施設がなくなれば、条件そのものをなくす */
-export const toggleFacility = (clauses: Clauses, idx: number): Clauses => {
-  const current = clauses.facilities ?? [];
+/** 施設の選択を切り替える。その種類の選んだ施設がなくなれば、その種類の条件をなくす */
+export const toggleFacility = (clauses: Clauses, { kind, idx }: FacilityRef): Clauses => {
+  const current = clauses.facilities[kind] ?? [];
   const next = current.includes(idx) ? current.filter((i) => i !== idx) : [...current, idx];
-  return { ...clauses, facilities: next.length === 0 ? null : next };
+  return {
+    ...clauses,
+    facilities: { ...clauses.facilities, [kind]: next.length === 0 ? null : next },
+  };
 };
 
+/** keys の変数の範囲を外す。外すものがなければ、同じ ranges を返す */
+const withoutRanges = (ranges: Clauses["ranges"], keys: readonly VarKey[]): Clauses["ranges"] =>
+  keys.every((key) => ranges[key] === null)
+    ? ranges
+    : { ...ranges, ...Object.fromEntries(keys.map((key) => [key, null])) };
+
+/** kinds の種類の施設の選択を外す。外すものがなければ、同じ facilities を返す */
+const withoutFacilities = (
+  facilities: Clauses["facilities"],
+  kinds: readonly FacilityKind[],
+): Clauses["facilities"] =>
+  kinds.every((kind) => facilities[kind] === null)
+    ? facilities
+    : { ...facilities, ...Object.fromEntries(kinds.map((kind) => [kind, null])) };
+
 /**
- * 設定を変える。条件のうち、変えたあとの設定では意味の変わるものを外す。
+ * 設定を変える。条件のうち、変えたあとの設定では画面に出ない表示のものを外す。
  * - 散布図の軸を変えたら、散布図の矩形を外す（ビンの番号が、別の変数のものになる）。
- * - 施設の種類を変えたら、施設の選択を外す（番号が、別の施設の表のものになる）。
- *   時間の範囲は残す。ビンが同じなので、同じ範囲を消防と病院で見比べられる。
+ * - 見る時間を変えたら、ほかの時間の範囲を外す（ヒストグラムに出るのは、見ている時間だけである）。
+ *   地図に印の出ない種類の施設の選択も外す。
+ *   地図を時間で塗っていれば、新しい時間で塗る。しきい値が新しい時間の選択肢になければ、はじめの値にする。
  */
 export const withSettings = (state: StudyState, patch: Partial<Settings>): StudyState => {
-  const settings = { ...state.settings, ...patch };
+  const merged = { ...state.settings, ...patch };
   const axesChanged =
-    settings.scatterX !== state.settings.scatterX || settings.scatterY !== state.settings.scatterY;
-  const kindChanged = settings.facilityKind !== state.settings.facilityKind;
+    merged.scatterX !== state.settings.scatterX || merged.scatterY !== state.settings.scatterY;
+  const scatter = axesChanged ? null : state.clauses.scatter;
+  if (merged.timeMode === state.settings.timeMode) {
+    return { settings: merged, clauses: { ...state.clauses, scatter } };
+  }
+  const mode = merged.timeMode;
+  const thresholds = THRESHOLDS[mode];
+  const visible = kindsOf(mode);
   return {
-    settings,
+    settings: {
+      ...merged,
+      // 地図を時間で塗っていれば、新しい時間で塗る
+      colorBy: isTimeVar(merged.colorBy) ? mode : merged.colorBy,
+      thresholdMin: thresholds.options.includes(merged.thresholdMin)
+        ? merged.thresholdMin
+        : thresholds.initial,
+    },
     clauses: {
       ...state.clauses,
-      scatter: axesChanged ? null : state.clauses.scatter,
-      facilities: kindChanged ? null : state.clauses.facilities,
+      scatter,
+      ranges: withoutRanges(
+        state.clauses.ranges,
+        TIME_MODES.filter((key) => key !== mode),
+      ),
+      facilities: withoutFacilities(
+        state.clauses.facilities,
+        FACILITY_KINDS.filter((kind) => !visible.includes(kind)),
+      ),
     },
   };
 };
 
-/** 例の条件が、時間の値を使うか。時間の値がない組（メッシュの大きさと施設の種類）では、その例を選べなくする */
-export const exampleUsesTime = (example: Example): boolean =>
-  example.clauses.ranges.time !== null || example.clauses.facilities !== null;
+/**
+ * 例の条件が使う時間。そのデータがない組（メッシュの大きさと時間）では、その例を選べなくする。
+ * 施設の選択は、その種類の施設との間の時間を使うものとして数える。
+ */
+export const exampleTimes = (example: Example): readonly TimeMode[] =>
+  TIME_MODES.filter(
+    (mode) =>
+      example.clauses.ranges[mode] !== null ||
+      (mode !== "total" && example.clauses.facilities[mode] !== null),
+  );
 
-/** 例を当てたあとの施設の種類。例が種類を決めていなければ、いまの種類のままである */
-export const exampleFacilityKind = (example: Example, settings: Settings): FacilityKind =>
-  example.settings.facilityKind ?? settings.facilityKind;
+/** 例を、いまのメッシュの大きさで選べるか */
+export const exampleAvailable = (
+  example: Example,
+  manifest: Study20Manifest,
+  meshSize: MeshSize,
+): boolean => exampleTimes(example).every((mode) => hasTimeData(manifest, meshSize, mode));
 
 /**
- * 状態を、読み込んだメッシュの表に合わせる。表に時間の値がないとき（リンクテーブルのない、メッシュの大きさと施設の種類の組）、
- * 時間に頼る条件を外し、地図を時間で塗る設定を人口で塗る設定に替える。変えるものがなければ、同じ state を返す。
+ * 状態を、読み込んだメッシュの表に合わせる。値のない時間（リンクテーブルのない、メッシュの大きさと施設の種類の組）に頼る条件を外し、
+ * 地図をその時間で塗る設定を、人口で塗る設定に替える。変えるものがなければ、同じ state を返す。
  *
  * 条件を残すと、すべてのメッシュが条件を満たさなくなり、人口の集計まで 0 になる。
  * 塗りを残すと、すべてのメッシュが値なしの色になり、地図に何も見えなくなる。
  * ストアは、状態を書き換えるたびにこれを通す。画面のどの操作から来た状態でも、同じ扱いにするためである。
  */
 export const fitToData = (state: StudyState, data: MeshData): StudyState => {
-  if (data.hasTime) return state;
+  const missing = TIME_MODES.filter((mode) => !data.hasTime[mode]);
+  if (missing.length === 0) return state;
   const { settings, clauses } = state;
-  const scatterUsesTime = settings.scatterX === "time" || settings.scatterY === "time";
-  const nothingToDrop =
-    settings.colorBy !== "time" &&
-    clauses.ranges.time === null &&
-    clauses.facilities === null &&
-    (clauses.scatter === null || !scatterUsesTime);
-  if (nothingToDrop) return state;
+  const lacks = (key: VarKey): boolean => isTimeVar(key) && missing.includes(key);
+  const colorBy = lacks(settings.colorBy) ? "pop" : settings.colorBy;
+  const ranges = withoutRanges(clauses.ranges, missing);
+  const scatter = lacks(settings.scatterX) || lacks(settings.scatterY) ? null : clauses.scatter;
+  const facilities = withoutFacilities(
+    clauses.facilities,
+    FACILITY_KINDS.filter((kind) => !data.hasTime[kind]),
+  );
+  if (
+    colorBy === settings.colorBy &&
+    ranges === clauses.ranges &&
+    scatter === clauses.scatter &&
+    facilities === clauses.facilities
+  ) {
+    return state;
+  }
   return {
-    settings: settings.colorBy === "time" ? { ...settings, colorBy: "pop" } : settings,
-    clauses: {
-      ...clauses,
-      ranges: { ...clauses.ranges, time: null },
-      scatter: scatterUsesTime ? null : clauses.scatter,
-      facilities: null,
-    },
+    settings: colorBy === settings.colorBy ? settings : { ...settings, colorBy },
+    clauses: { ...clauses, ranges, scatter, facilities },
   };
 };
 
 /** 条件の一覧の1行。id は解除するときに渡す */
 export type ClauseItem = {
-  readonly id: VarKey | "scatter" | "geo" | "facilities";
+  readonly id: VarKey | "scatter" | "geo" | `facilities:${FacilityKind}`;
   readonly label: string;
   readonly text: string;
 };
@@ -133,38 +219,34 @@ export type ClauseItem = {
 /** いまの条件を、画面に出す文にする */
 export const clauseItems = (
   { settings, clauses }: StudyState,
-  facilities: readonly Facility[],
+  facilities: FacilitiesByKind,
 ): readonly ClauseItem[] => {
   const items: ClauseItem[] = [];
   for (const key of VAR_KEYS) {
     const range = clauses.ranges[key];
     if (range !== null) {
-      items.push({
-        id: key,
-        label: varLabel(key, settings.facilityKind),
-        text: formatBinRange(VARS[key], range),
-      });
+      items.push({ id: key, label: VARS[key].label, text: formatBinRange(VARS[key], range) });
     }
   }
   if (clauses.scatter !== null) {
     const x = VARS[settings.scatterX];
     const y = VARS[settings.scatterY];
-    const xLabel = varLabel(settings.scatterX, settings.facilityKind);
-    const yLabel = varLabel(settings.scatterY, settings.facilityKind);
     items.push({
       id: "scatter",
-      label: "散布図の範囲",
-      text: `${xLabel} ${formatBinRange(x, clauses.scatter.x)}、${yLabel} ${formatBinRange(y, clauses.scatter.y)}`,
+      label: "組み合わせの範囲",
+      text: `${x.label} ${formatBinRange(x, clauses.scatter.x)}、${y.label} ${formatBinRange(y, clauses.scatter.y)}`,
     });
   }
   if (clauses.geo !== null) {
     items.push({ id: "geo", label: "地図の範囲", text: "地図で選んだ矩形の中" });
   }
-  if (clauses.facilities !== null) {
-    const names = clauses.facilities.map((idx) => facilities[idx]?.name ?? `施設 ${idx}`);
+  for (const kind of FACILITY_KINDS) {
+    const chosen = clauses.facilities[kind];
+    if (chosen === null) continue;
+    const names = chosen.map((idx) => facilities[kind][idx]?.name ?? `施設 ${idx}`);
     items.push({
-      id: "facilities",
-      label: `最寄りの${FACILITY_KIND_NOUNS[settings.facilityKind]}`,
+      id: `facilities:${kind}`,
+      label: `最寄りの${FACILITY_KIND_NOUNS[kind]}`,
       text:
         names.length <= 2
           ? names.join("、")
@@ -181,8 +263,10 @@ export const withoutClause = (clauses: Clauses, id: ClauseItem["id"]): Clauses =
       return { ...clauses, scatter: null };
     case "geo":
       return { ...clauses, geo: null };
-    case "facilities":
-      return { ...clauses, facilities: null };
+    case "facilities:fire":
+      return { ...clauses, facilities: withoutFacilities(clauses.facilities, ["fire"]) };
+    case "facilities:medical":
+      return { ...clauses, facilities: withoutFacilities(clauses.facilities, ["medical"]) };
     default:
       return withRange(clauses, id, null);
   }
@@ -198,40 +282,40 @@ export type Example = {
 
 export const EXAMPLES: readonly Example[] = [
   {
-    id: "far-and-shrinking",
-    label: "消防から 20 分以上で、人口が半分より減る地域",
-    settings: { facilityKind: "fire", year: 2050, colorBy: "change" },
+    id: "long-total-and-aged",
+    label: "総所要時間が 60 分以上で、高齢化率が 40% 以上の地域",
+    settings: { timeMode: "total", year: 2050, colorBy: "total" },
     clauses: {
       ...NO_CLAUSES,
       ranges: {
         ...NO_CLAUSES.ranges,
-        time: binRangeOf(VARS.time, 20, null),
-        change: binRangeOf(VARS.change, null, -50),
+        total: binRangeOf(VARS.total, 60, null),
+        aging: binRangeOf(VARS.aging, 40, null),
       },
     },
   },
   {
-    id: "near-and-aged",
-    label: "消防から 10 分未満で、高齢化率が 50% 以上の地域",
-    settings: { facilityKind: "fire", year: 2050, colorBy: "aging" },
+    id: "far-and-shrinking",
+    label: "消防から 20 分以上で、人口が半分より減る地域",
+    settings: { timeMode: "fire", year: 2050, colorBy: "change" },
     clauses: {
       ...NO_CLAUSES,
       ranges: {
         ...NO_CLAUSES.ranges,
-        time: binRangeOf(VARS.time, null, 10),
-        aging: binRangeOf(VARS.aging, 50, null),
+        fire: binRangeOf(VARS.fire, 20, null),
+        change: binRangeOf(VARS.change, null, -50),
       },
     },
   },
   {
     id: "far-from-hospital",
     label: "病院まで 30 分以上で、高齢化率が 40% 以上の地域",
-    settings: { facilityKind: "medical", year: 2050, colorBy: "time" },
+    settings: { timeMode: "medical", year: 2050, colorBy: "medical" },
     clauses: {
       ...NO_CLAUSES,
       ranges: {
         ...NO_CLAUSES.ranges,
-        time: binRangeOf(VARS.time, 30, null),
+        medical: binRangeOf(VARS.medical, 30, null),
         aging: binRangeOf(VARS.aging, 40, null),
       },
     },
@@ -239,7 +323,7 @@ export const EXAMPLES: readonly Example[] = [
   {
     id: "dense",
     label: "人口が 1,000 人以上のメッシュ",
-    settings: { colorBy: "time" },
+    settings: { timeMode: "total", colorBy: "total" },
     clauses: {
       ...NO_CLAUSES,
       ranges: { ...NO_CLAUSES.ranges, pop: binRangeOf(VARS.pop, 1000, null) },
@@ -247,8 +331,11 @@ export const EXAMPLES: readonly Example[] = [
   },
 ];
 
-/** 例を当てる。当てたあとの設定で意味の変わる条件は、例の側に書かない前提である */
+/**
+ * 例を当てる。設定は withSettings を通して、しきい値を見る時間に合わせる。
+ * 条件は、例のものにそっくり置き換える（当てたあとの設定で画面に出ない条件は、例の側に書かない前提である）。
+ */
 export const withExample = (state: StudyState, example: Example): StudyState => ({
-  settings: { ...state.settings, ...example.settings },
+  settings: withSettings(state, example.settings).settings,
   clauses: example.clauses,
 });

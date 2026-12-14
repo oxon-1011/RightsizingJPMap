@@ -1,15 +1,15 @@
 // 検討ページの画面に出す値を、集計の結果から作る純関数。部品（.tsx）は、ここが返す文字と数を並べるだけにする。
 
-import type { CrossfilterResult } from "../../core/study-20/crossfilter";
-import { FACILITY_KIND_NOUNS, type FacilityKind } from "../../core/study-20/data";
+import type { CrossfilterResult, Layers } from "../../core/study-20/crossfilter";
+import { FACILITY_KIND_NOUNS, type FacilityKind, type TimeMode } from "../../core/study-20/data";
 import {
   type FacilitiesByKind,
   type Facility,
   FIRE_FACILITY_TYPE_LABELS,
   type FireFacility,
   type Hospital,
-  type MeshNearest,
   type MeshTable,
+  ON_SCENE_MIN,
 } from "../../core/study-20/mesh-table";
 import {
   columnOf,
@@ -31,17 +31,18 @@ export const formatCount = (value: number): string => COUNT.format(Math.round(va
 export type Kpi = { readonly label: string; readonly value: string; readonly note: string };
 
 /** しきい値以上の人口の見出し。時間の向きに合わせて、消防は「から」、病院は「まで」と書く */
-const overLabel = (kind: FacilityKind, thresholdMin: number): string =>
-  kind === "fire"
-    ? `うち、消防から ${thresholdMin} 分以上の人口`
-    : `うち、病院まで ${thresholdMin} 分以上の人口`;
+const OVER_LABELS: Readonly<Record<TimeMode, (thresholdMin: number) => string>> = {
+  total: (t) => `うち、総所要時間が ${t} 分以上の人口`,
+  fire: (t) => `うち、消防から ${t} 分以上の人口`,
+  medical: (t) => `うち、病院まで ${t} 分以上の人口`,
+};
 
 /** 右の列のいちばん上に並べる集計値 */
 export const kpis = (
   result: CrossfilterResult,
   thresholdMin: number,
   hasTime: boolean,
-  kind: FacilityKind,
+  mode: TimeMode,
 ): readonly Kpi[] => [
   {
     label: "条件を満たすメッシュの人口",
@@ -55,14 +56,14 @@ export const kpis = (
   },
   hasTime
     ? {
-        label: overLabel(kind, thresholdMin),
+        label: OVER_LABELS[mode](thresholdMin),
         value: `${formatPeople(result.popOver)} 人`,
         note: `条件を満たす人口の ${formatShare(result.popOver / result.pop)}。条件なしでは ${formatPeople(result.totalPopOver)} 人`,
       }
     : {
-        label: overLabel(kind, thresholdMin),
+        label: OVER_LABELS[mode](thresholdMin),
         value: "—",
-        note: "このメッシュの大きさと施設の種類の組では、到達時間のデータがない",
+        note: "このメッシュの大きさでは、この時間のデータがない",
       },
 ];
 
@@ -89,12 +90,11 @@ const facilityLabel = (facility: Facility, duplicated: ReadonlySet<string>): str
  */
 export const rankRows = (
   facilities: readonly Facility[],
-  result: CrossfilterResult,
+  { all, pass }: Layers,
   selected: readonly number[],
   limit: number,
 ): readonly RankRow[] => {
   const duplicated = duplicatedNames(facilities);
-  const { all, pass } = result.facilityPop;
   const order = facilities
     .map((f) => f.idx)
     .sort((a, b) => (pass[b] ?? 0) - (pass[a] ?? 0) || (all[b] ?? 0) - (all[a] ?? 0) || a - b);
@@ -159,7 +159,7 @@ const facilitySubtitle = (facility: Facility): string => {
 /**
  * 施設の属性のカード。施設の表にある属性と、その施設が最寄りのメッシュの集計を並べる。
  * 集計は、施設ごとの棒と同じ値である（「ほかの条件を満たす分」は、施設の選択そのものを条件に数えない）。
- * 時間のデータがない組（メッシュの大きさと施設の種類）では、最寄りが決まらないので、集計を出さない。
+ * その種類の施設との間の時間のデータがないメッシュの大きさでは、最寄りが決まらないので、集計を出さない（hasTime が false）。
  *
  * 人口を救急車の台数や病床の数で割った値は出さない。最寄りの判定は救急車のない施設も含めて行っていて、
  * 人口は選んだ年の推計、台数と病床は基準日の値なので、その施設が受け持つ負荷とは読めないからである。
@@ -170,10 +170,11 @@ export const facilityCard = (
   hasTime: boolean,
 ): CardText => {
   const { idx } = facility;
-  const pop = result.facilityPop.all[idx] ?? 0;
-  const popPass = result.facilityPop.pass[idx] ?? 0;
-  const meshes = result.facilityMeshes.all[idx] ?? 0;
-  const meshesPass = result.facilityMeshes.pass[idx] ?? 0;
+  const totals = result.facilities[facility.kind];
+  const pop = totals.pop.all[idx] ?? 0;
+  const popPass = totals.pop.pass[idx] ?? 0;
+  const meshes = totals.meshes.all[idx] ?? 0;
+  const meshesPass = totals.meshes.pass[idx] ?? 0;
   return {
     title: facility.name,
     subtitle: facilitySubtitle(facility),
@@ -203,11 +204,11 @@ const formatTimeAndDistance = (timeMin: number, distanceKm: number): string =>
 /** 最寄りの施設の2行。名前の行と、時間と距離の行 */
 const nearestRows = (
   kind: FacilityKind,
-  nearest: MeshNearest,
+  table: MeshTable,
   index: number,
   facilities: FacilitiesByKind,
 ): readonly CardRow[] => {
-  const columns = nearest[kind];
+  const columns = table.nearest[kind];
   const facility = facilities[kind][columns.idx[index] ?? -1];
   return [
     {
@@ -227,20 +228,20 @@ const nearestRows = (
 };
 
 /**
- * ポインタの下のメッシュのカード。人口の値のあとに、最寄りの消防の施設と病院を、名前、時間、距離で出す。
- * 最後の行は、消防の施設からこのメッシュまでと、このメッシュから病院までの時間の合計である。
- * 走る時間だけの合計で、通報の受け付け、出場の準備、現場での活動の時間は入っていない。
+ * ポインタの下のメッシュのカード。人口の値のあとに、救急車の動く順に、最寄りの消防の施設、現場での活動、最寄りの病院を並べ、
+ * 最後に総所要時間を出す。
+ * 総所要時間は、上の行に出した分（四捨五入した値）を足す。もとの値を足してから丸めると、8 分、20 分、9 分の合計が 38 分になることがある。
+ * グラフと絞り込みは、丸める前の値を使う。
  */
 export const meshCard = (
   table: MeshTable,
-  nearest: MeshNearest,
   index: number,
   facilities: FacilitiesByKind,
 ): CardText => {
-  // 上の2行に出す分（四捨五入した値）を足す。もとの値を足してから丸めると、8 分と 9 分の合計が 18 分になることがある
   const total =
-    Math.round(nearest.fire.timeMin[index] ?? Number.NaN) +
-    Math.round(nearest.medical.timeMin[index] ?? Number.NaN);
+    Math.round(table.nearest.fire.timeMin[index] ?? Number.NaN) +
+    ON_SCENE_MIN +
+    Math.round(table.nearest.medical.timeMin[index] ?? Number.NaN);
   return {
     title: `メッシュ ${table.code[index] ?? ""}`,
     subtitle: "",
@@ -253,12 +254,10 @@ export const meshCard = (
           value: Number.isNaN(value) ? "—" : `${formatValue(def, value)} ${def.unit}`,
         };
       }),
-      ...nearestRows("fire", nearest, index, facilities),
-      ...nearestRows("medical", nearest, index, facilities),
-      {
-        label: "消防 → ここ → 病院の合計",
-        value: Number.isNaN(total) ? "—" : `${total} 分`,
-      },
+      ...nearestRows("fire", table, index, facilities),
+      { label: "現場での活動", value: `${ON_SCENE_MIN} 分（固定）` },
+      ...nearestRows("medical", table, index, facilities),
+      { label: "総所要時間", value: Number.isNaN(total) ? "—" : `${total} 分` },
     ],
   };
 };

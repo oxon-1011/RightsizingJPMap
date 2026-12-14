@@ -3,6 +3,7 @@
 
 import { ATTRIBUTION_DETAILS_URL } from "../../app/links";
 import { useStudyStore } from "../../app/study-20/instance";
+import { ON_SCENE_MIN } from "../../core/study-20/mesh-table";
 import { BASE_YEAR } from "../../core/study-20/sql";
 import { Link } from "../dads/Link";
 import { ChartsPanel } from "./ChartsPanel";
@@ -15,9 +16,9 @@ const OSM_COPYRIGHT_URL = "https://www.openstreetmap.org/copyright";
 const Notes = () => (
   <footer className="col-span-3 flex flex-col gap-1 bg-white px-4 py-1 text-oln-14N-100 text-solid-gray-600">
     <p className="truncate">
-      時間は、消防の施設からメッシュの中心までと、そこから病院までを車で走る時間の推計で、通報から到着や収容までの時間ではない。
-      対象は {BASE_YEAR}{" "}
-      年に人口のあるメッシュ（県境のメッシュも全体を数える）。候補は県内の施設だけである。
+      総所要時間は、消防の施設からメッシュまでと、そこから病院までを車で走る時間の推計に、現場での活動の{" "}
+      {ON_SCENE_MIN} 分（全国の平均）を足した値で、通報からの時間ではない。対象は {BASE_YEAR}{" "}
+      年に人口のあるメッシュ、候補は県内の施設である。
     </p>
     <p className="flex items-baseline gap-2">
       <span className="min-w-0 truncate">

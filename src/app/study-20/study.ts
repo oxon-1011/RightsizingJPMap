@@ -1,10 +1,9 @@
 // 検討ページ（study-20）のストアと、つなぎの手続き。io を呼ぶのは、このファイルだけである。
 // ストアが持つもとの状態は、設定と条件（core の StudyState）、読み込んだメッシュの表のもとと施設である。
-// 選んだ種類の施設のメッシュの表と、集計の結果は、commit の中の1か所で、もとの状態から導く。
+// メッシュの表（総所要時間の列を足したもの）と、集計の結果は、commit の中の1か所で、もとの状態から導く。
 // 地図は、commit のたびに描き直す。
 
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { Rgba } from "../../core/classify/color";
 import { hex } from "../../core/classify/color";
 import { DATA_FILES } from "../../core/data/schema";
 import { buildMeshGeometry, type MeshGeometry } from "../../core/mesh/geometry";
@@ -25,6 +24,7 @@ import {
 import {
   FACILITY_KINDS,
   type FacilityKind,
+  kindsOf,
   type MeshSize,
   parseStudy20Manifest,
   STUDY20_MANIFEST_FILE,
@@ -32,9 +32,11 @@ import {
   type Study20Manifest,
   study20DataUrl,
 } from "../../core/study-20/data";
+import { ACCENT_HEX, FACILITY_MARK_URLS } from "../../core/study-20/marks";
 import {
   type FacilitiesByKind,
   type Facility,
+  type FacilityRef,
   facilitiesFromRows,
   type MeshBase,
   meshBaseFromColumns,
@@ -69,9 +71,10 @@ import {
 } from "../../io/map";
 import { fetchJson, queryColumns } from "../../io/study-data";
 import {
+  type FacilityPoint,
+  facilityKindOfLayer,
   keepExtentOnResize,
   lockNorthUp,
-  STUDY_FACILITY_LAYER_ID,
   setStudyLayers,
   watchBoxSelect,
   watchFacilityClick,
@@ -94,9 +97,7 @@ export type StudyStoreState = {
   /** 読み込んだメッシュの表のもと。loaded は、それを作ったときの年とメッシュの大きさ */
   readonly base: MeshBase | null;
   readonly loaded: { readonly year: number; readonly meshSize: MeshSize } | null;
-  /** 選んだ種類の施設の表。facilitiesByKind と設定から導く */
-  readonly facilities: readonly Facility[];
-  /** 選んだ種類の施設の時間を持つ、メッシュの表。base と設定から導く */
+  /** メッシュの表（総所要時間の列を足したもの）と、列ごとのビン。base から導く */
   readonly data: MeshData | null;
   /** 設定を変えて、メッシュの表を作り直している間は true */
   readonly busy: boolean;
@@ -110,16 +111,17 @@ export type StudyStoreState = {
 export type StudyHoverState = {
   /** メッシュの表の添字。なければ -1 */
   readonly mesh: number;
-  /** 施設の番号。なければ null */
-  readonly facility: number | null;
+  /** 施設。なければ null */
+  readonly facility: FacilityRef | null;
 };
+
+const sameFacility = (a: FacilityRef | null, b: FacilityRef | null): boolean =>
+  a === b || (a !== null && b !== null && a.kind === b.kind && a.idx === b.idx);
 
 const MESH_LAYER_ID = "study-mesh";
 const MESH_OPACITY = 0.8;
-/** 施設の点の色。DADS の SolidGray の 900 */
-const FACILITY_COLOR: Rgba = hex("#1a1a1a");
-/** 選んだ施設と矩形の色。DADS の Magenta の 700（地図の塗りに使っていない色） */
-const ACCENT_COLOR: Rgba = hex("#c000c0");
+/** 選んだ矩形の枠の色。選んだ施設の印と同じ色にする */
+const BOX_COLOR = hex(ACCENT_HEX);
 
 const describe = (error: { readonly kind: string; readonly message?: string }): string =>
   error.message === undefined ? error.kind : `${error.kind}: ${error.message}`;
@@ -129,6 +131,7 @@ const sameOptions = (a: Settings, b: Settings): boolean =>
   a.scatterX === b.scatterX &&
   a.scatterY === b.scatterY &&
   a.weightByPop === b.weightByPop &&
+  a.timeMode === b.timeMode &&
   a.thresholdMin === b.thresholdMin;
 
 export type Study = {
@@ -140,7 +143,7 @@ export type Study = {
   readonly update: (change: (state: StudyState) => StudyState) => void;
   readonly setBoxMode: (on: boolean) => void;
   /** グラフの側から、ポインタを置いている施設を知らせる */
-  readonly setHoverFacility: (facility: number | null) => void;
+  readonly setHoverFacility: (facility: FacilityRef | null) => void;
   readonly attachMap: (container: HTMLElement) => Promise<void>;
   readonly detachMap: () => void;
 };
@@ -153,7 +156,6 @@ export const createStudy = (): Study => {
     facilitiesByKind: NO_FACILITIES,
     base: null,
     loaded: null,
-    facilities: [],
     data: null,
     busy: false,
     result: null,
@@ -178,14 +180,28 @@ export const createStudy = (): Study => {
   /** 地図の色。集計の結果か、塗る変数が変わったときだけ作り直す */
   let fill: { result: CrossfilterResult; colorBy: VarKey; colors: Uint8Array; key: number } | null =
     null;
-  let points: { facilities: readonly Facility[]; positions: Float64Array } | null = null;
+  /** 種類ごとの施設の位置。施設の表が変わったときだけ作り直す */
+  const points = new Map<
+    FacilityKind,
+    { facilities: readonly Facility[]; points: readonly FacilityPoint[] }
+  >();
+  const pointsOf = (
+    kind: FacilityKind,
+    facilities: readonly Facility[],
+  ): readonly FacilityPoint[] => {
+    const cached = points.get(kind);
+    if (cached !== undefined && cached.facilities === facilities) return cached.points;
+    const made = facilities.map((f): FacilityPoint => [f.lon, f.lat]);
+    points.set(kind, { facilities, points: made });
+    return made;
+  };
 
   const fail = (message: string): void => {
     store.setState({ status: { kind: "error", message }, busy: false });
   };
 
   const draw = (): void => {
-    const { data, result, loaded, state, facilities } = store.getState();
+    const { data, result, loaded, state, facilitiesByKind } = store.getState();
     if (map === null || data === null || result === null || loaded === null) return;
     const { table } = data;
     // 年を変えても、メッシュの集合は変わらない（sql.ts の meshTableSql）。形と索引は、大きさが変わったときだけ作り直す
@@ -217,12 +233,7 @@ export const createStudy = (): Study => {
         key: (fill?.key ?? 0) + 1,
       };
     }
-    if (points === null || points.facilities !== facilities) {
-      points = {
-        facilities,
-        positions: Float64Array.from(facilities.flatMap((f) => [f.lon, f.lat])),
-      };
-    }
+    const hovered = hover.getState().facility;
     const drawn = setStudyLayers(map, {
       mesh: {
         id: MESH_LAYER_ID,
@@ -232,21 +243,24 @@ export const createStudy = (): Study => {
         visible: true,
       },
       meshOpacity: MESH_OPACITY,
-      facilities: {
-        positions: points.positions,
-        selected: state.clauses.facilities ?? [],
-        hovered: hover.getState().facility,
-      },
+      // 見ている時間に関わる種類の施設だけを出す。病院は、消防の施設の上に描く
+      facilities: kindsOf(state.settings.timeMode).map((kind) => ({
+        kind,
+        points: pointsOf(kind, facilitiesByKind[kind]),
+        selected: state.clauses.facilities[kind] ?? [],
+        hovered: hovered?.kind === kind ? hovered.idx : null,
+        icons: FACILITY_MARK_URLS[kind],
+      })),
       box: state.clauses.geo,
-      colors: { facility: FACILITY_COLOR, accent: ACCENT_COLOR },
+      boxColor: BOX_COLOR,
     });
     if (!drawn.ok) fail(`地図を描けなかった（${describe(drawn.error)}）`);
   };
 
   /**
-   * ストアを書き換える。選んだ種類の施設のメッシュの表を導き、状態をその表に合わせ
-   * （時間の値がなければ、時間に頼る条件と塗りを外す）、集計のもとが変わっていれば、集計をやり直す。
-   * そのあと地図を描き直す。施設の種類の切り替えは、読み込み済みの列を選び直すだけで、ここで済む。
+   * ストアを書き換える。メッシュの表を導き、状態をその表に合わせ
+   * （値のない時間があれば、その時間に頼る条件と塗りを外す）、集計のもとが変わっていれば、集計をやり直す。
+   * そのあと地図を描き直す。見る時間の切り替えは、読み込み済みの列を使うだけで、ここで済む。
    */
   const commit = (
     patch: Partial<
@@ -255,24 +269,20 @@ export const createStudy = (): Study => {
   ): void => {
     const prev = store.getState();
     const merged = { ...prev, ...patch };
-    const kind = merged.state.settings.facilityKind;
     const data =
       merged.base === null
         ? null
-        : prev.data === null ||
-            merged.base !== prev.base ||
-            kind !== prev.state.settings.facilityKind
-          ? meshDataOf(meshTableOf(merged.base, kind))
+        : prev.data === null || merged.base !== prev.base
+          ? meshDataOf(meshTableOf(merged.base))
           : prev.data;
     const next = {
       ...merged,
       data,
-      facilities: merged.facilitiesByKind[kind],
       state: data === null ? merged.state : fitToData(merged.state, data),
     };
     const stale =
       next.data !== prev.data ||
-      next.facilities !== prev.facilities ||
+      next.facilitiesByKind !== prev.facilitiesByKind ||
       next.state.clauses !== prev.state.clauses ||
       !sameOptions(next.state.settings, prev.state.settings);
     const { settings, clauses } = next.state;
@@ -284,8 +294,12 @@ export const createStudy = (): Study => {
               scatterX: settings.scatterX,
               scatterY: settings.scatterY,
               weightByPop: settings.weightByPop,
+              thresholdVar: settings.timeMode,
               thresholdMin: settings.thresholdMin,
-              facilityCount: next.facilities.length,
+              facilityCounts: {
+                fire: next.facilitiesByKind.fire.length,
+                medical: next.facilitiesByKind.medical.length,
+              },
             })
           : prev.result;
     store.setState({ ...next, result }, true);
@@ -424,8 +438,8 @@ export const createStudy = (): Study => {
     if (next === prev) return;
     const a = prev.settings;
     const b = next.settings;
-    // 施設の番号は種類ごとの表の添字なので、種類を変えたら、ポインタを置いていた施設を忘れる
-    if (a.facilityKind !== b.facilityKind) hover.setState({ facility: null });
+    // 見る時間を変えると、地図に出す施設の種類が変わるので、ポインタを置いていた施設を忘れる
+    if (a.timeMode !== b.timeMode) hover.setState({ facility: null });
     commit({ state: next });
     if (a.year !== b.year || a.meshSize !== b.meshSize) void rebuild();
   };
@@ -444,13 +458,16 @@ export const createStudy = (): Study => {
           ? latLonToHalfMeshCode({ lat, lon })
           : latLonToMeshCode({ lat, lon });
     const mesh = code === null ? -1 : (shape?.index.get(code) ?? -1);
-    const facility = feature?.layerId === STUDY_FACILITY_LAYER_ID ? feature.index : null;
-    if (mesh !== prev.mesh || facility !== prev.facility) hover.setState({ mesh, facility });
+    const kind = feature === null ? null : facilityKindOfLayer(feature.layerId);
+    const facility = feature === null || kind === null ? null : { kind, idx: feature.index };
+    if (mesh !== prev.mesh || !sameFacility(facility, prev.facility)) {
+      hover.setState({ mesh, facility });
+    }
   };
 
-  // ポインタを置いた施設の点を大きくするために、施設が変わったら描き直す
+  // ポインタを置いた施設の印を大きくするために、施設が変わったら描き直す
   hover.subscribe((next, prev) => {
-    if (next.facility !== prev.facility) draw();
+    if (!sameFacility(next.facility, prev.facility)) draw();
   });
 
   const detachMap = (): void => {
@@ -484,8 +501,8 @@ export const createStudy = (): Study => {
     unwatchMap = [
       keepExtentOnResize(map),
       watchPointer(map, onPointer),
-      watchFacilityClick(map, isBoxMode, (idx) =>
-        update((s) => ({ ...s, clauses: toggleFacility(s.clauses, idx) })),
+      watchFacilityClick(map, isBoxMode, (facility) =>
+        update((s) => ({ ...s, clauses: toggleFacility(s.clauses, facility) })),
       ),
       watchBoxSelect(map, isBoxMode, (geo) =>
         update((s) => ({ ...s, clauses: withGeo(s.clauses, geo) })),
@@ -501,7 +518,7 @@ export const createStudy = (): Study => {
     update,
     setBoxMode: (on) => store.setState({ boxMode: on }),
     setHoverFacility: (facility) => {
-      if (hover.getState().facility !== facility) hover.setState({ facility });
+      if (!sameFacility(hover.getState().facility, facility)) hover.setState({ facility });
     },
     attachMap,
     detachMap,

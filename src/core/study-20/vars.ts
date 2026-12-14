@@ -4,11 +4,14 @@
 import type { Classification } from "../classify/classify";
 import { hex } from "../classify/color";
 import { classificationOf } from "../classify/scales";
-import type { FacilityKind } from "./data";
+import { TIME_MODES, type TimeMode } from "./data";
 import type { MeshTable } from "./mesh-table";
 
-export const VAR_KEYS = ["time", "pop", "change", "aging"] as const;
+/** 変数。はじめの3つは時間で、名前は画面で見る時間（data.ts の TimeMode）と同じである */
+export const VAR_KEYS = [...TIME_MODES, "pop", "change", "aging"] as const;
 export type VarKey = (typeof VAR_KEYS)[number];
+
+export const isTimeVar = (key: VarKey): key is TimeMode => TIME_MODES.some((mode) => mode === key);
 
 export type VarDef = {
   readonly key: VarKey;
@@ -49,21 +52,50 @@ const TIME_CLASSIFICATION: Classification = {
   colors: ["#c8f8ff", "#79e2f2", "#01b7d6", "#008da6", "#006173", "#003741"].map(hex),
 };
 
+/**
+ * 総所要時間の階級。配色は到達時間と同じにする。
+ * 現場での活動の 20 分を含むので、区切りを 30 分から取る（30 分は、走る時間の合計が 10 分にあたる）。
+ */
+const TOTAL_CLASSIFICATION: Classification = {
+  breaks: [30, 35, 40, 50, 60],
+  colors: TIME_CLASSIFICATION.colors,
+};
+
+/**
+ * 最寄りの施設との間の時間の変数。消防と病院で、軸とビンを同じにする。
+ * 名前は、時間の向きが分かるように書き分ける（消防は施設からメッシュへ、病院はメッシュから施設へ走る）。
+ */
+const travelVar = (key: "fire" | "medical", label: string, shortLabel: string): VarDef => ({
+  key,
+  label,
+  shortLabel,
+  unit: "分",
+  lo: 0,
+  hi: 62,
+  bins: 31,
+  log: false,
+  ticks: [0, 10, 20, 30, 40, 50, 60],
+  overflow: { lo: false, hi: true },
+  classification: TIME_CLASSIFICATION,
+});
+
 export const VARS: Readonly<Record<VarKey, VarDef>> = {
-  time: {
-    key: "time",
-    // 画面に出す名前は、施設の種類で変わる（varLabel、varShortLabel）
-    label: "最寄りの施設との間の時間",
-    shortLabel: "到達時間",
+  total: {
+    key: "total",
+    label: "総所要時間",
+    shortLabel: "総所要時間",
     unit: "分",
-    lo: 0,
-    hi: 62,
-    bins: 31,
+    // 現場での活動の 20 分を含むので、軸は 20 分から始める。90 分までの 35 ビンに、90 分以上の 1 ビンを足す
+    lo: 20,
+    hi: 92,
+    bins: 36,
     log: false,
-    ticks: [0, 10, 20, 30, 40, 50, 60],
+    ticks: [20, 30, 40, 50, 60, 70, 80, 90],
     overflow: { lo: false, hi: true },
-    classification: TIME_CLASSIFICATION,
+    classification: TOTAL_CLASSIFICATION,
   },
+  fire: travelVar("fire", "最寄りの消防の施設からの時間", "消防からの時間"),
+  medical: travelVar("medical", "最寄りの病院までの時間", "病院までの時間"),
   pop: {
     key: "pop",
     label: "人口",
@@ -106,30 +138,15 @@ export const VARS: Readonly<Record<VarKey, VarDef>> = {
   },
 };
 
-/**
- * 時間の変数の名前。時間は、消防では施設からメッシュへ、病院ではメッシュから施設へ走る時間なので、
- * 向きが分かる名前にする。
- */
-const TIME_LABELS: Readonly<
-  Record<FacilityKind, { readonly label: string; readonly short: string }>
-> = {
-  fire: { label: "最寄りの消防の施設からの時間", short: "消防からの時間" },
-  medical: { label: "最寄りの病院までの時間", short: "病院までの時間" },
-};
-
-/** 変数の名前。時間は、選んだ施設の種類に合わせる */
-export const varLabel = (key: VarKey, kind: FacilityKind): string =>
-  key === "time" ? TIME_LABELS[kind].label : VARS[key].label;
-
-/** 選択肢や軸に使う、変数の短い名前 */
-export const varShortLabel = (key: VarKey, kind: FacilityKind): string =>
-  key === "time" ? TIME_LABELS[kind].short : VARS[key].shortLabel;
-
 /** メッシュの表から、変数の列を取り出す */
 export const columnOf = (table: MeshTable, key: VarKey): Float32Array => {
   switch (key) {
-    case "time":
-      return table.timeMin;
+    case "total":
+      return table.totalMin;
+    case "fire":
+      return table.nearest.fire.timeMin;
+    case "medical":
+      return table.nearest.medical.timeMin;
     case "pop":
       return table.pop;
     case "change":
@@ -238,7 +255,9 @@ export const axisTicks = (def: VarDef): readonly AxisTick[] =>
 
 /** 変数ごとの軸の目盛り。描くたびに作り直さないよう、1回だけ作る */
 export const AXIS_TICKS: Readonly<Record<VarKey, readonly AxisTick[]>> = {
-  time: axisTicks(VARS.time),
+  total: axisTicks(VARS.total),
+  fire: axisTicks(VARS.fire),
+  medical: axisTicks(VARS.medical),
   pop: axisTicks(VARS.pop),
   change: axisTicks(VARS.change),
   aging: axisTicks(VARS.aging),

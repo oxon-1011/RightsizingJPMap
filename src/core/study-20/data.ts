@@ -38,6 +38,30 @@ export const FACILITY_KIND_NOUNS: Readonly<Record<FacilityKind, string>> = {
   medical: "病院",
 };
 
+/**
+ * 画面で見る時間。total は総所要時間（消防の施設からメッシュまで、現場での活動、メッシュから病院までの合計）、
+ * fire は消防の施設からメッシュまで、medical はメッシュから病院までの時間である。
+ * 値は、時間の変数の名前（vars.ts の VarKey）と同じにしてある。
+ */
+export const TIME_MODES = ["total", "fire", "medical"] as const;
+export type TimeMode = (typeof TIME_MODES)[number];
+
+/** 設定の選択肢に出す名前。左の列の1行に収まるよう、短くする。合計は、総所要時間のことである */
+export const TIME_MODE_LABELS: Readonly<Record<TimeMode, string>> = {
+  total: "合計",
+  fire: "消防",
+  medical: "病院",
+};
+
+const KINDS_OF: Readonly<Record<TimeMode, readonly FacilityKind[]>> = {
+  total: FACILITY_KINDS,
+  fire: ["fire"],
+  medical: ["medical"],
+};
+
+/** その時間に関わる施設の種類。地図には、この種類の施設の印を出す */
+export const kindsOf = (mode: TimeMode): readonly FacilityKind[] => KINDS_OF[mode];
+
 /** 目録。何のファイルがあるかを、ページはここから知る */
 export type Study20Manifest = {
   readonly exportedAt: string;
@@ -66,7 +90,7 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 
 const isMeshSize = (value: unknown): value is MeshSize => MESH_SIZES.some((size) => size === value);
 
-const isFacilityKind = (value: unknown): value is FacilityKind =>
+export const isFacilityKind = (value: unknown): value is FacilityKind =>
   FACILITY_KINDS.some((kind) => kind === value);
 
 /** データのファイルの名前。置き場の直下のファイルだけを受け付ける */
@@ -127,6 +151,13 @@ export const hasLink = (
   facilityKind: FacilityKind,
 ): boolean =>
   manifest.links.some((l) => l.meshSize === meshSize && l.facilityKind === facilityKind);
+
+/** メッシュの大きさと時間の組に、時間のデータがあるか。総所要時間には、消防と病院の両方のリンクテーブルが要る */
+export const hasTimeData = (
+  manifest: Study20Manifest,
+  meshSize: MeshSize,
+  mode: TimeMode,
+): boolean => kindsOf(mode).every((kind) => hasLink(manifest, meshSize, kind));
 
 /**
  * 検討ページのデータの URL を組み立てる。
