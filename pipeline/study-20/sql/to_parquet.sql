@@ -1,5 +1,5 @@
 -- 書き出した CSV を、列の型を小さくした Parquet（zstd）にする。
--- リンクテーブルのある組は、消防の 1km と 500m、病院の 1km である。組を変えるときは、export.sh の LINK_SETS も変える。
+-- リンクテーブルのある組は、消防と病院の、1km と 500m である。組を変えるときは、export.sh の LINK_SETS も変える。
 -- メッシュコードは 32 ビットの整数、施設は 0 からの連番、時間は秒の整数で持つ。
 -- 施設と拠点の番号、順位は 16 ビットにする。施設が 256 を超える都道府県でも、あふれないようにするためである。
 
@@ -69,9 +69,11 @@ CREATE MACRO nearest_of(kind, size) AS TABLE
 COPY (FROM links_csv('fire', '1km')) TO (getvariable('out_dir') || '/links_fire_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM links_csv('fire', '500m')) TO (getvariable('out_dir') || '/links_fire_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM links_csv('medical', '1km')) TO (getvariable('out_dir') || '/links_medical_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM links_csv('medical', '500m')) TO (getvariable('out_dir') || '/links_medical_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM nearest_of('fire', '1km')) TO (getvariable('out_dir') || '/nearest_fire_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM nearest_of('fire', '500m')) TO (getvariable('out_dir') || '/nearest_fire_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM nearest_of('medical', '1km')) TO (getvariable('out_dir') || '/nearest_medical_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_of('medical', '500m')) TO (getvariable('out_dir') || '/nearest_medical_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
 
 CREATE MACRO mesh_csv(size) AS TABLE
   SELECT mesh_code::UINTEGER AS mesh_code, lon::DOUBLE AS lon, lat::DOUBLE AS lat, lg_code5,
@@ -108,7 +110,8 @@ COPY (
     [
       link_entry('fire', '1km', 'facility_to_mesh'),
       link_entry('fire', '500m', 'facility_to_mesh'),
-      link_entry('medical', '1km', 'mesh_to_facility')
+      link_entry('medical', '1km', 'mesh_to_facility'),
+      link_entry('medical', '500m', 'mesh_to_facility')
     ] AS links,
     [
       {facility_kind: 'fire', file: 'facilities_fire.parquet', site_file: 'sites_fire.parquet',

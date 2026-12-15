@@ -5,7 +5,7 @@
 import { err, ok, type Result } from "../result";
 
 /** 検討ページのデータの版。GitHub Release の名前は study-20-<版> */
-export const STUDY20_DATA_VERSION = "v2";
+export const STUDY20_DATA_VERSION = "v3";
 
 /** データの置き場の、アプリの base からの相対パス。末尾は / */
 export const STUDY20_DATA_DIR = `data/study-20/${STUDY20_DATA_VERSION}/`;
