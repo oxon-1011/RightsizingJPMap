@@ -196,7 +196,7 @@ describe("study20DataUrl", () => {
     expect(study20DataUrl("https://example.test/RightsizingJPMap/", "manifest.json")).toBe(
       `https://example.test/RightsizingJPMap/${STUDY20_DATA_DIR}manifest.json`,
     );
-    expect(STUDY20_DATA_DIR).toBe("data/study-20/v4/");
+    expect(STUDY20_DATA_DIR).toBe("data/study-20/v5/");
   });
 });
 

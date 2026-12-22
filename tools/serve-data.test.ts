@@ -14,7 +14,7 @@ describe("toPipelineOutUrl", () => {
   });
 
   it("検討ページの生成物の URL を pipeline/study-20/out/ の下に書き換える", () => {
-    expect(toPipelineOutUrl("/RightsizingJPMap/data/study-20/v4/mesh_1km.parquet", base)).toBe(
+    expect(toPipelineOutUrl("/RightsizingJPMap/data/study-20/v5/mesh_1km.parquet", base)).toBe(
       "/RightsizingJPMap/pipeline/study-20/out/mesh_1km.parquet",
     );
     expect(
