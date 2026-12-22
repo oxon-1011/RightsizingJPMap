@@ -67,6 +67,7 @@ const NaN_ = Number.NaN;
 const facility = (idx: number, name: string): Facility => ({
   kind: "fire",
   idx,
+  ids: [`fire-${idx}`],
   type: "fire_station",
   hqName: "消防本部",
   name,
@@ -80,6 +81,7 @@ const facility = (idx: number, name: string): Facility => ({
 const hospital = (idx: number, name: string): Facility => ({
   kind: "medical",
   idx,
+  ids: [`medical-${idx}`],
   name,
   address: "長野県千曲市1-1",
   lon: 138,

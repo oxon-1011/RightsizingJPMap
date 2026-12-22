@@ -1,41 +1,55 @@
 // コマンドパレット。Ctrl（macOS では Command）+ K で画面の上部に開く（D19、docs/design/ui.md の「コマンドパレット」）。
-// 場所への移動の候補と、操作（地域を選ぶ部品を開く）を、1つの一覧に並べる。
+// 全国の画面（App.tsx）と検討ページ（study-20/SearchPalette.tsx）が使う。並べる行と、選んだときにすることは、使う側が決める。
 // 入力欄は DADS の Input に、WAI-ARIA APG の Combobox（候補の一覧つき）の属性を付けて作る。
-// 項目は App が palette.ts の paletteItems で作って渡す。項目を選ぶと onSelect、Esc か入力欄の外へ移ると onClose を呼ぶ。
+// 行を選ぶと onSelect、Esc か入力欄の外へ移ると onClose を呼ぶ。
 
 import { useId } from "react";
 import { Input } from "./dads/Input";
 import { listboxAction } from "./keyboard";
-import { type PaletteItem, paletteItemKey } from "./palette";
+import type { PaletteRow } from "./palette";
 
 type CommandPaletteProps = {
+  /** パレットの呼び名。読み上げに使う */
+  label: string;
+  /** 入力欄に何を入れるか。読み上げに使う */
+  inputLabel: string;
+  /** 入力が空のときに出す一言。なければ何も出さない */
+  hint?: string;
+  /** 置く場所のクラス */
+  className?: string;
   query: string;
-  items: readonly PaletteItem[];
-  /** 選んでいる項目の番号。どれも選んでいなければ -1。入力が変わったら App が -1 に戻す */
+  items: readonly PaletteRow[];
+  /** 選んでいる項目の番号。どれも選んでいなければ -1。入力が変わったら、使う側が -1 に戻す */
   activeIndex: number;
-  /** places.json を読み込んでいる途中か。初めて開いたときに読み込む */
+  /** 候補のもとになるデータを読み込んでいる途中か */
   loading: boolean;
   onQueryChange: (query: string) => void;
   onActiveIndexChange: (index: number) => void;
-  onSelect: (item: PaletteItem) => void;
+  onSelect: (index: number) => void;
   onClose: () => void;
 };
 
-/** 一覧の下に出す一言。入力が空のときと項目があるときは出さない */
-const statusText = (query: string, count: number, loading: boolean): string | null => {
+/** 一覧の下に出す一言。項目があるときは出さない */
+const statusText = (
+  query: string,
+  count: number,
+  loading: boolean,
+  hint: string | undefined,
+): string | null => {
   if (loading) {
     return "読み込んでいます";
   }
-  return query.trim() !== "" && count === 0 ? "一致するものがありません" : null;
+  if (count > 0) {
+    return null;
+  }
+  return query.trim() === "" ? (hint ?? null) : "一致するものがありません";
 };
 
-/** 項目の名前と、その右に薄く添える言葉。場所には都道府県名を、操作には「操作」を添える */
-const itemText = (item: PaletteItem): { readonly name: string; readonly note: string | null } =>
-  item.kind === "command"
-    ? { name: item.command.label, note: "操作" }
-    : { name: item.candidate.place.name, note: item.candidate.prefName };
-
 export const CommandPalette = ({
+  label,
+  inputLabel,
+  hint,
+  className = "fixed inset-x-4 top-6 z-40",
   query,
   items,
   activeIndex,
@@ -48,20 +62,13 @@ export const CommandPalette = ({
   const listboxId = useId();
   const optionId = (index: number): string => `${listboxId}-${index}`;
   const expanded = items.length > 0;
-  const status = statusText(query, items.length, loading);
-
-  const select = (index: number): void => {
-    const item = items[index];
-    if (item !== undefined) {
-      onSelect(item);
-    }
-  };
+  const status = statusText(query, items.length, loading, hint);
 
   return (
     <div
       role="dialog"
-      aria-label="場所へ移動、操作を選ぶ"
-      className="fixed inset-x-4 top-6 z-40 mx-auto flex w-140 max-w-[calc(100%-2rem)] flex-col gap-2 rounded-8 bg-white p-4 shadow-3"
+      aria-label={label}
+      className={`mx-auto flex w-140 max-w-[calc(100%-2rem)] flex-col gap-2 rounded-8 bg-white p-4 shadow-3 ${className}`}
       onBlur={(e) => {
         // 入力欄の外（地図など）へ移ったら閉じる。一覧の中を押したときは、押す前に入力欄に戻すので閉じない
         if (!e.currentTarget.contains(e.relatedTarget)) {
@@ -74,7 +81,7 @@ export const CommandPalette = ({
         autoFocus={true}
         type="text"
         role="combobox"
-        aria-label="都道府県名、市区町村名、操作の名前"
+        aria-label={inputLabel}
         aria-expanded={expanded}
         aria-controls={listboxId}
         aria-autocomplete="list"
@@ -104,9 +111,11 @@ export const CommandPalette = ({
           switch (action.type) {
             case "move":
               onActiveIndexChange(action.index);
+              // 一覧をスクロールしているとき、選んだ行を見えるところに出す
+              document.getElementById(optionId(action.index))?.scrollIntoView({ block: "nearest" });
               return;
             case "select":
-              select(action.index);
+              onSelect(action.index);
               return;
             case "close":
               onClose();
@@ -118,20 +127,27 @@ export const CommandPalette = ({
           }
         }}
       />
-      <div id={listboxId} role="listbox" aria-label="候補" className="flex flex-col empty:hidden">
+      <div
+        // 入力を変えたら、一覧の先頭から見せる
+        key={query}
+        id={listboxId}
+        role="listbox"
+        aria-label="候補"
+        className="flex max-h-112 flex-col overflow-y-auto empty:hidden"
+      >
         {items.map((item, index) => {
-          const { name, note } = itemText(item);
+          const { key, name, note, icon } = item;
           return (
             // 候補の操作は入力欄のキーで受けるので、項目自体にはキーの処理を置かない（APG の Combobox）
             // biome-ignore lint/a11y/useKeyWithClickEvents: キーの操作は入力欄の onKeyDown が受ける
             <div
-              key={paletteItemKey(item)}
+              key={key}
               id={optionId(index)}
               role="option"
               // 候補にはフォーカスを移さず、入力欄の aria-activedescendant で選んでいる候補を伝える
               tabIndex={-1}
               aria-selected={index === activeIndex}
-              className={`flex cursor-pointer items-baseline gap-2 rounded-4 px-3 py-2 ${
+              className={`flex shrink-0 cursor-pointer items-baseline gap-2 rounded-4 px-3 py-2 ${
                 index === activeIndex ? "bg-key-50" : ""
               }`}
               // 押しても入力欄からフォーカスを外さない
@@ -141,11 +157,16 @@ export const CommandPalette = ({
                   onActiveIndexChange(index);
                 }
               }}
-              onClick={() => select(index)}
+              onClick={() => onSelect(index)}
             >
+              {icon !== undefined && (
+                <img className="size-4 shrink-0 self-center" src={icon} alt="" />
+              )}
               <span className="text-dns-16N-120 text-solid-gray-800">{name}</span>
               {note !== null && (
-                <span className="text-oln-14N-100 text-solid-gray-600">{note}</span>
+                <span className="min-w-0 truncate text-oln-14N-100 text-solid-gray-600">
+                  {note}
+                </span>
               )}
             </div>
           );

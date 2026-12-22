@@ -12,6 +12,7 @@ import { Link } from "../dads/Link";
 import { ChartsPanel } from "./ChartsPanel";
 import { KpiCards } from "./KpiCards";
 import { MapPanel } from "./MapPanel";
+import { SearchPalette } from "./SearchPalette";
 import { SettingsPanel } from "./SettingsPanel";
 import { SidePanel } from "./SidePanel";
 import { YearCard } from "./YearCard";
@@ -81,6 +82,7 @@ export const StudyPage = () => {
           </SidePanel>
         </div>
         <Notes />
+        <SearchPalette />
         {status.kind !== "ready" && (
           <div
             role="status"

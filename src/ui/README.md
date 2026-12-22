@@ -41,6 +41,7 @@ React のコンポーネントとスタイルを置く層。
 | `indicator-options.ts` | 指標と分母のセレクトボックスの選択肢 |
 | `notice-text.ts` | 通知の文言。取り込めなかった理由と、行や地物の番号 |
 | `keyboard.ts` | Ctrl + K の判定と、候補の一覧のキー操作 |
+| `use-palette-shortcut.ts` | Ctrl + K でパレットを開くフック。全国の画面と検討ページが使う |
 | `file-drag.ts` | ファイルを重ねているかの判定 |
 | `layer-color.ts` | レイヤーの色の候補（core の `LAYER_COLORS`）の、読み上げる名前 |
 | `hover-format.ts` | ホバーのカードの見出しと行の文字、カードの置き場所 |
@@ -63,7 +64,8 @@ React のコンポーネントとスタイルを置く層。
 閉じ方とフォーカスの扱いは `MapSettings.tsx` と同じにした。
 
 `CommandPalette.tsx` は、段階 7 までの場所の入力欄（`PlaceSearch.tsx`）を、操作も並べられるようにしたものである。
-並べる項目は `palette.ts` の `paletteItems` が作る。
+並べる項目は `palette.ts` の `paletteItems` が作り、`paletteRow` で行（`PaletteRow`）にして渡す。
+検討ページの検索（`study-20/SearchPalette.tsx`）も、同じ部品に自分の行を渡す。
 入力が空なら操作をすべて出し、入力があれば、名前か言葉に入力を含む操作を先に、場所の候補をあとに並べる。
 操作は、いまは「表示する都道府県を選ぶ」の1つだけである。
 

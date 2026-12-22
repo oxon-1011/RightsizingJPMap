@@ -6,3 +6,6 @@ export const POSITION_HASH_NAME = "map";
 
 /** 地域モードの地域。都道府県のコードをカンマで区切る。全国のときは置かない */
 export const REGION_HASH_NAME = "pref";
+
+/** 検討ページで探したもの（施設か二次医療圏）。形は core の study-20/focus.ts */
+export const FOCUS_HASH_NAME = "at";

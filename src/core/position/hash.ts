@@ -23,6 +23,33 @@ export const hashParams = (hash: string): readonly string[] =>
     .split("&")
     .filter((param) => param !== "");
 
+/** # 以降の、名前の値。なければ null */
+export const hashValue = (hash: string, name: string): string | null => {
+  const prefix = `${name}=`;
+  return (
+    hashParams(hash)
+      .find((p) => p.startsWith(prefix))
+      ?.slice(prefix.length) ?? null
+  );
+};
+
+/**
+ * # 以降の、名前の値を置き換えたものを返す（先頭の # を含む）。
+ * 名前の値がなければ末尾に足し、value が null なら取り除く。ほかの名前の値と、その並びは変えない。
+ * 値が1つも残らなければ、空の文字列を返す
+ */
+export const withHashValue = (hash: string, name: string, value: string | null): string => {
+  const prefix = `${name}=`;
+  const current = hashParams(hash);
+  const next =
+    value === null
+      ? current.filter((p) => !p.startsWith(prefix))
+      : current.some((p) => p.startsWith(prefix))
+        ? current.map((p) => (p.startsWith(prefix) ? `${prefix}${value}` : p))
+        : [...current, `${prefix}${value}`];
+  return next.length === 0 ? "" : `#${next.join("&")}`;
+};
+
 const within = (value: number, min: number, max: number): boolean => value >= min && value <= max;
 
 /**
@@ -35,12 +62,11 @@ export const parsePositionHash = (
   name: string,
   range: ZoomRange,
 ): MapPosition | null => {
-  const prefix = `${name}=`;
-  const param = hashParams(hash).find((p) => p.startsWith(prefix));
-  if (param === undefined) {
+  const value = hashValue(hash, name);
+  if (value === null) {
     return null;
   }
-  const parts = param.slice(prefix.length).split("/");
+  const parts = value.split("/");
   if ((parts.length !== 3 && parts.length !== 4) || !parts.every((part) => DECIMAL.test(part))) {
     return null;
   }
@@ -77,12 +103,5 @@ const positionValue = ({ zoom, lat, lon, bearing }: MapPosition): string => {
  * URL の # 以降の、名前の値を position に置き換えたものを返す（先頭の # を含む）。
  * 名前の値がなければ末尾に足す。ほかの名前の値と、その並びは変えない
  */
-export const formatPositionHash = (hash: string, name: string, position: MapPosition): string => {
-  const prefix = `${name}=`;
-  const next = `${prefix}${positionValue(position)}`;
-  const current = hashParams(hash);
-  const replaced = current.some((p) => p.startsWith(prefix))
-    ? current.map((p) => (p.startsWith(prefix) ? next : p))
-    : [...current, next];
-  return `#${replaced.join("&")}`;
-};
+export const formatPositionHash = (hash: string, name: string, position: MapPosition): string =>
+  withHashValue(hash, name, positionValue(position));

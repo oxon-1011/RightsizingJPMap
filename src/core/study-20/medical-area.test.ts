@@ -110,11 +110,20 @@ describe("medicalAreasOf", () => {
   });
 
   it("圏域の名前は、圏域の重心に1つずつ置く", () => {
-    const { labels } = medicalAreasOf(shapes);
-    expect(labels.map((l) => l.area)).toEqual(["A", "B"]);
-    expect(labels[0]?.position[0]).toBeCloseTo(1, 9);
-    expect(labels[0]?.position[1]).toBeCloseTo(0.5, 9);
-    expect(labels[1]?.position[0]).toBeCloseTo(2.5, 9);
+    const { areas } = medicalAreasOf(shapes);
+    expect(areas.map((a) => a.name)).toEqual(["A", "B"]);
+    expect(areas[0]?.position[0]).toBeCloseTo(1, 9);
+    expect(areas[0]?.position[1]).toBeCloseTo(0.5, 9);
+    expect(areas[1]?.position[0]).toBeCloseTo(2.5, 9);
+  });
+
+  it("圏域ごとに、範囲と、内側の境を含まない外周を求める", () => {
+    const [a] = medicalAreasOf(shapes).areas;
+    expect(a?.bounds).toEqual([0, 0, 2, 1]);
+    expect(a?.outline).toHaveLength(1);
+    const edges = edgesOf(a?.outline ?? []);
+    expect(edges).toHaveLength(6);
+    expect(edges).not.toContain("1,0 1,1");
   });
 });
 

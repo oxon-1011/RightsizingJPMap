@@ -66,12 +66,12 @@ ORDER BY m.mesh_code`;
 /** 施設の表を、番号の順に読む問い合わせ */
 export const FACILITIES_SQL: Readonly<Record<FacilityKind, string>> = {
   fire: `
-SELECT site_idx AS facility_idx, facility_kind, hq_name, station_name, with_hq, lon, lat, ambulance_count,
+SELECT site_idx AS facility_idx, array_to_string(facility_ids, ' ') AS facility_ids, facility_kind, hq_name, station_name, with_hq, lon, lat, ambulance_count,
        strftime(ambulance_as_of_date, '%Y-%m-%d') AS ambulance_as_of
 FROM facilities_fire
 ORDER BY site_idx`,
   medical: `
-SELECT site_idx AS facility_idx, facility_name, address, lon, lat, bed_total,
+SELECT site_idx AS facility_idx, facility_id AS facility_ids, facility_name, address, lon, lat, bed_total,
        strftime(as_of_date, '%Y-%m-%d') AS as_of,
        array_to_string(conditions, ' ') AS conditions
 FROM facilities_medical

@@ -2,7 +2,7 @@
 // 状態は app のストアから読み、利用者の操作は app の手続きに渡す（src/app/README.md の「段階 7 での使い方」）。
 // 出典は地図の右下の AttributionControl が出す（src/io/map.ts）。
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { app, useAppStore, useHoverStore } from "../app/instance";
 import { ACCEPTANCE_URL } from "../app/links";
 import { searchPlaces } from "../core/places/search";
@@ -13,12 +13,12 @@ import { DropOverlay } from "./DropOverlay";
 import { hasFiles, nextDragDepth } from "./file-drag";
 import { HoverCard } from "./HoverCard";
 import { IndicatorPanel } from "./IndicatorPanel";
-import { isMacPlatform, isPlaceSearchShortcut } from "./keyboard";
 import { LayerPanel } from "./LayerPanel";
 import { MapSettings } from "./MapSettings";
 import { NoticeList } from "./NoticeList";
-import { paletteItems } from "./palette";
+import { paletteItems, paletteRow } from "./palette";
 import { RegionPicker } from "./RegionPicker";
+import { usePaletteShortcut } from "./use-palette-shortcut";
 import { YearSlider } from "./YearSlider";
 import { trackYears } from "./year-slider";
 
@@ -59,18 +59,12 @@ export const App = () => {
   const [regionOpen, setRegionOpen] = useState(false);
 
   // Ctrl（macOS では Command）+ K でコマンドパレットを開く。places.json は初めて開いたときに読む
-  useEffect(() => {
-    const isMac = isMacPlatform(navigator.platform);
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (isPlaceSearchShortcut(e, isMac)) {
-        e.preventDefault();
-        setSearch((s) => (s.open ? s : { ...CLOSED_SEARCH, open: true }));
-        void app.loadPlaces();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  usePaletteShortcut(
+    useCallback(() => {
+      setSearch((s) => (s.open ? s : { ...CLOSED_SEARCH, open: true }));
+      void app.loadPlaces();
+    }, []),
+  );
 
   // 地図全体をドロップ先にする。ファイルを含まないドラッグ（文字列など）は扱わない
   useEffect(() => {
@@ -188,13 +182,17 @@ export const App = () => {
 
       {search.open && (
         <CommandPalette
+          label="場所へ移動、操作を選ぶ"
+          inputLabel="都道府県名、市区町村名、操作の名前"
           query={search.query}
-          items={items}
+          items={items.map(paletteRow)}
           activeIndex={search.activeIndex}
           loading={places.kind === "loading"}
           onQueryChange={(query) => setSearch({ open: true, query, activeIndex: -1 })}
           onActiveIndexChange={(activeIndex) => setSearch((s) => ({ ...s, activeIndex }))}
-          onSelect={(item) => {
+          onSelect={(index) => {
+            const item = items[index];
+            if (item === undefined) return;
             setSearch(CLOSED_SEARCH);
             if (item.kind === "place") {
               app.moveToPlace(item.candidate.place);

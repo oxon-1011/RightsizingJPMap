@@ -1,20 +1,23 @@
 // 検討ページ（study-20）の地図に重ねるもの。地図そのものは map.ts の startMap で作り、ここは次のことだけを扱う。
 // - メッシュの塗り、施設の印、選んだ矩形の deck.gl のレイヤー
 // - 二次医療圏の境界と名前の、MapLibre のレイヤー
+// - 検索で探したもの（施設か圏域）の印と、そこへの地図の移動
 // - ドラッグでの矩形の選択（Shift + ドラッグと、「範囲で選ぶ」を押している間のドラッグ）
 
-import { IconLayer, PolygonLayer } from "@deck.gl/layers";
+import { IconLayer, PathLayer, PolygonLayer, ScatterplotLayer } from "@deck.gl/layers";
 import type { Rgba } from "../core/classify/color";
+import type { MapPosition } from "../core/position/hash";
 import type { MeshLayerSpec } from "../core/render/mesh";
 import { err, ok, type Result } from "../core/result";
 import type { GeoBox } from "../core/study-20/crossfilter";
 import { FACILITY_KINDS, type FacilityKind } from "../core/study-20/data";
+import type { Destination } from "../core/study-20/focus";
 import { type MapPadding, PANEL_MS, panelEasing } from "../core/study-20/layout";
 import { FACILITY_MARK_SIZE, type FacilityMarkUrls } from "../core/study-20/marks";
-import type { MedicalAreas } from "../core/study-20/medical-area";
+import type { MedicalAreas, Position } from "../core/study-20/medical-area";
 import type { FacilityRef } from "../core/study-20/mesh-table";
 import { meshLayer } from "./deck-layers";
-import type { MapError, MapHandle } from "./map";
+import { fitBBox, type MapError, type MapHandle } from "./map";
 
 /** 施設の印の deck.gl のレイヤーの ID。種類ごとに1つある */
 const facilityLayerId = (kind: FacilityKind): string => `study-facilities-${kind}`;
@@ -41,6 +44,16 @@ export type FacilityMarks = {
   readonly icons: FacilityMarkUrls;
 };
 
+/** 検索で探したものの印。施設は輪で囲み、圏域は外周を太い線でなぞる */
+export type FocusMark =
+  | {
+      readonly kind: "facility";
+      readonly point: FacilityPoint;
+      /** 施設の印の画像の URL。見る時間や傷病の設定で印が出ていない施設でも、これを描く */
+      readonly icon: string;
+    }
+  | { readonly kind: "area"; readonly outline: readonly (readonly Position[])[] };
+
 export type StudyLayers = {
   readonly mesh: MeshLayerSpec;
   /** メッシュの塗りの不透明度（0〜1） */
@@ -51,6 +64,9 @@ export type StudyLayers = {
   readonly box: GeoBox | null;
   /** 矩形の枠の色 */
   readonly boxColor: Rgba;
+  /** 検索で探したものの印。なければ null */
+  readonly focus: FocusMark | null;
+  readonly focusColor: Rgba;
 };
 
 /** 印の大きさ（画素）。ふだん、選んだ施設、ポインタを置いた施設の順に大きくする */
@@ -109,6 +125,60 @@ const boxLayer = (box: GeoBox, accent: Rgba): PolygonLayer<readonly (readonly nu
   });
 };
 
+const WHITE: Rgba = [255, 255, 255, 255];
+/** 探した施設を囲む輪の半径（画素） */
+const FOCUS_RADIUS = 18;
+
+/** 探したものの印のレイヤー。濃い塗りの上でも見えるよう、白い線の上に色の線を重ねる。ポインタの操作は受けない */
+const focusLayers = (mark: FocusMark, color: Rgba) => {
+  const strokes = [
+    { id: "casing", color: WHITE, width: 7 },
+    { id: "line", color, width: 3 },
+  ];
+  if (mark.kind === "area") {
+    return strokes.map(
+      (stroke) =>
+        new PathLayer<readonly Position[]>({
+          id: `study-focus-area-${stroke.id}`,
+          data: mark.outline,
+          getPath: (line) => line.map(([lon, lat]): [number, number] => [lon, lat]),
+          getColor: [...stroke.color],
+          getWidth: stroke.width,
+          widthUnits: "pixels",
+          jointRounded: true,
+          capRounded: true,
+        }),
+    );
+  }
+  const data = [mark.point];
+  return [
+    ...strokes.map(
+      (stroke) =>
+        new ScatterplotLayer<FacilityPoint>({
+          id: `study-focus-ring-${stroke.id}`,
+          data,
+          getPosition: ([lon, lat]) => [lon, lat],
+          getRadius: FOCUS_RADIUS,
+          radiusUnits: "pixels",
+          filled: false,
+          stroked: true,
+          getLineColor: [...stroke.color],
+          getLineWidth: stroke.width,
+          lineWidthUnits: "pixels",
+        }),
+    ),
+    new IconLayer<FacilityPoint>({
+      id: "study-focus-icon",
+      data,
+      getPosition: ([lon, lat]) => [lon, lat],
+      getIcon: () => ({ url: mark.icon, width: FACILITY_MARK_SIZE, height: FACILITY_MARK_SIZE }),
+      getSize: MARK_SIZE.hovered,
+      sizeUnits: "pixels",
+      updateTriggers: { getIcon: mark.icon },
+    }),
+  ];
+};
+
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
@@ -122,6 +192,7 @@ export const setStudyLayers = (handle: MapHandle, layers: StudyLayers): Result<v
         meshLayer(layers.mesh, handle.insertBefore.choropleth, layers.meshOpacity),
         ...(layers.box === null ? [] : [boxLayer(layers.box, layers.boxColor)]),
         ...layers.facilities.map(facilityLayer),
+        ...(layers.focus === null ? [] : focusLayers(layers.focus, layers.focusColor)),
       ],
     });
     return ok(undefined);
@@ -146,7 +217,7 @@ const AREA_COLOR = "#1a1a1a";
  */
 export const addMedicalAreas = (
   handle: MapHandle,
-  { lines, labels }: MedicalAreas,
+  { lines, areas }: MedicalAreas,
 ): Result<void, MapError> => {
   const { map } = handle;
   const before = handle.insertBefore.boundary;
@@ -166,9 +237,9 @@ export const addMedicalAreas = (
       type: "geojson",
       data: {
         type: "FeatureCollection",
-        features: labels.map(({ area, position: [lon, lat] }) => ({
+        features: areas.map(({ name, position: [lon, lat] }) => ({
           type: "Feature",
-          properties: { name: area },
+          properties: { name },
           geometry: { type: "Point", coordinates: [lon, lat] },
         })),
       },
@@ -231,23 +302,22 @@ export const setMedicalAreasVisible = (
 };
 
 /**
- * 施設の印を押したことを知らせる。返した関数で知らせるのをやめる。
+ * 地図のクリックを知らせる。施設の印の上なら、その施設を渡し、ほかの場所なら null を渡す。返した関数で知らせるのをやめる。
  * 矩形を選ぶ操作（Shift を押している間と、isBoxMode が true を返す間。watchBoxSelect と同じ条件）のクリックは知らせない。
  * deck.gl は、ポインタのイベントから自分でクリックを判定するので、watchBoxSelect が mousedown を止めても、ここには届く。
  */
-export const watchFacilityClick = (
+export const watchMapClick = (
   handle: MapHandle,
   isBoxMode: () => boolean,
-  listener: (facility: FacilityRef) => void,
+  listener: (facility: FacilityRef | null) => void,
 ): (() => void) => {
   handle.overlay.setProps({
     onClick: (info, event) => {
       const source: unknown = event.srcEvent;
       const shift = source instanceof MouseEvent && source.shiftKey;
       if (shift || isBoxMode()) return;
-      if (!info.picked || info.layer === null || info.layer === undefined || info.index < 0) return;
-      const kind = facilityKindOfLayer(info.layer.id);
-      if (kind !== null) listener({ kind, idx: info.index });
+      const kind = info.picked && info.layer ? facilityKindOfLayer(info.layer.id) : null;
+      listener(kind === null || info.index < 0 ? null : { kind, idx: info.index });
     },
   });
   return () => handle.overlay.setProps({ onClick: null });
@@ -299,6 +369,53 @@ export const keepExtentOnResize = (
  */
 export const easeMapPadding = ({ map }: MapHandle, padding: MapPadding): void => {
   map.easeTo({ padding, duration: PANEL_MS, easing: panelEasing });
+};
+
+/** いまの地図の位置と、地図の要素の幅（画素）。位置は、列に隠れていない部分の中央の場所である */
+export const readPosition = ({
+  map,
+}: MapHandle): { readonly position: MapPosition; readonly width: number } => {
+  const { lng, lat } = map.getCenter();
+  return {
+    position: { zoom: map.getZoom(), lat, lon: lng, bearing: 0 },
+    width: map.getContainer().clientWidth,
+  };
+};
+
+/** 地図をその位置へ、動きを付けずに移す。向きは北を上のままにする（lockNorthUp） */
+export const jumpToPosition = ({ map }: MapHandle, { lon, lat, zoom }: MapPosition): void => {
+  map.jumpTo({ center: [lon, lat], zoom });
+};
+
+/** 地図が動き終えるたびに知らせる。返した関数で知らせるのをやめる */
+export const watchMoveEnd = ({ map }: MapHandle, listener: () => void): (() => void) => {
+  map.on("moveend", listener);
+  return () => {
+    map.off("moveend", listener);
+  };
+};
+
+/** 探したものへ動かす時間（ミリ秒） */
+const MOVE_MS = 900;
+
+/**
+ * 探したものへ地図を動かす。施設は中央に置いて pointZoom まで寄り（もっと寄っていれば、ズームは変えない）、圏域は全体を収める。
+ * 中央は、左右の列に隠れていない部分の中央である。animate が false なら、動きを付けない。
+ */
+export const moveToDestination = (
+  handle: MapHandle,
+  destination: Destination,
+  pointZoom: number,
+  animate: boolean,
+): void => {
+  const duration = animate ? MOVE_MS : 0;
+  if (destination.kind === "bounds") {
+    fitBBox(handle, destination.bounds, { duration });
+    return;
+  }
+  const [lon, lat] = destination.position;
+  const { map } = handle;
+  map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), pointZoom), duration });
 };
 
 /** ドラッグとみなす、押した位置からの動き（画素）。これより小さければ、クリックとして扱う */

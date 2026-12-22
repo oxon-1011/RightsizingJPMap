@@ -13,6 +13,12 @@ import {
   latLonToMeshCode,
   meshCodeToBounds,
 } from "../../core/mesh/mesh-code";
+import {
+  formatPositionHash,
+  type MapPosition,
+  parsePositionHash,
+  withHashValue,
+} from "../../core/position/hash";
 import { err, ok, type Result } from "../../core/result";
 import { meshFillColors } from "../../core/study-20/colors";
 import {
@@ -33,10 +39,21 @@ import {
   type Study20Manifest,
   study20DataUrl,
 } from "../../core/study-20/data";
+import {
+  destinationOf,
+  type Focus,
+  facilityZoom,
+  formatFocusHash,
+  fromBaseZoom,
+  parseFocusHash,
+  sameFocus,
+  toBaseZoom,
+} from "../../core/study-20/focus";
 import { mapPaddingOf, PANELS_OPEN, type PanelSide, type Panels } from "../../core/study-20/layout";
-import { ACCENT_HEX, FACILITY_MARK_URLS } from "../../core/study-20/marks";
+import { ACCENT_HEX, FACILITY_HEX, FACILITY_MARK_URLS } from "../../core/study-20/marks";
 import {
   areaShapesFromRows,
+  type MedicalArea,
   type MedicalAreas,
   medicalAreasOf,
 } from "../../core/study-20/medical-area";
@@ -70,6 +87,7 @@ import {
 import { columnOf, VARS, type VarKey } from "../../core/study-20/vars";
 import { fetchBytes } from "../../io/bytes";
 import { type DuckDb, query, registerFile, startDuckDb } from "../../io/duckdb";
+import { readHash, replaceHash, watchHash } from "../../io/hash";
 import {
   BASEMAP_STYLE_FILE,
   type MapHandle,
@@ -83,15 +101,21 @@ import {
   addMedicalAreas,
   easeMapPadding,
   type FacilityPoint,
+  type FocusMark,
   facilityKindOfLayer,
+  jumpToPosition,
   keepExtentOnResize,
   lockNorthUp,
+  moveToDestination,
+  readPosition,
   setMedicalAreasVisible,
   setStudyLayers,
   watchBoxSelect,
-  watchFacilityClick,
+  watchMapClick,
+  watchMoveEnd,
 } from "../../io/study-map";
 import { appBaseUrl, baseDataUrl, publicFileUrl } from "../data-url";
+import { FOCUS_HASH_NAME, POSITION_HASH_NAME } from "../hash-names";
 import { ATTRIBUTION_DETAILS_URL } from "../links";
 
 export type LoadStatus =
@@ -111,6 +135,10 @@ export type StudyStoreState = {
   readonly loaded: { readonly year: number; readonly meshSize: MeshSize } | null;
   /** 二次医療圏の境界を読めなかったときの理由。境界がなくても、ほかの表示は使える */
   readonly medicalAreasError: string | null;
+  /** 二次医療圏。読み終えるまでは空 */
+  readonly medicalAreas: readonly MedicalArea[];
+  /** 検索で探したもの。地図に印を付け、施設ならカードを出す。条件ではないので、集計には効かない */
+  readonly focus: Focus | null;
   /** メッシュの表（総所要時間の列を足したもの）と、列ごとのビン。base と、選んだ傷病から導く */
   readonly data: MeshData | null;
   /** 設定を変えて、メッシュの表を作り直している間は true */
@@ -138,6 +166,14 @@ const MESH_LAYER_ID = "study-mesh";
 const MESH_OPACITY = 0.8;
 /** 選んだ矩形の枠の色。選んだ施設の印と同じ色にする */
 const BOX_COLOR = hex(ACCENT_HEX);
+/** 探したものの印の色。選んだもの（条件）と見分けるために、ふだんの施設の印と同じ色にする */
+const FOCUS_COLOR = hex(FACILITY_HEX);
+
+/** URL のズームとして受け付ける範囲。窓が小さいほど大きな値になるので、地図のズームの範囲（4〜16）より広く取る。地図のズームの範囲は、MapLibre が守る */
+const HASH_ZOOM_RANGE = { minZoom: 0, maxZoom: 20 };
+
+const readPositionHash = (hash: string): MapPosition | null =>
+  parsePositionHash(hash, POSITION_HASH_NAME, HASH_ZOOM_RANGE);
 
 const describe = (error: { readonly kind: string; readonly message?: string }): string =>
   error.message === undefined ? error.kind : `${error.kind}: ${error.message}`;
@@ -160,6 +196,8 @@ export type Study = {
   readonly setBoxMode: (on: boolean) => void;
   /** 左右の列を開くか閉じる。地図の見えている部分が変わるので、地図も合わせて動かす */
   readonly setPanelOpen: (side: PanelSide, open: boolean) => void;
+  /** 検索で探したものへ地図を動かし、印を付ける */
+  readonly focusOn: (focus: Focus) => void;
   /** グラフの側から、ポインタを置いている施設を知らせる */
   readonly setHoverFacility: (facility: FacilityRef | null) => void;
   readonly attachMap: (container: HTMLElement) => Promise<void>;
@@ -175,6 +213,8 @@ export const createStudy = (): Study => {
     base: null,
     loaded: null,
     medicalAreasError: null,
+    medicalAreas: [],
+    focus: null,
     data: null,
     busy: false,
     result: null,
@@ -190,6 +230,10 @@ export const createStudy = (): Study => {
   /** 二次医療圏の境界と、それをいまの地図に足したか */
   let medicalAreas: MedicalAreas | null = null;
   let medicalAreasAdded = false;
+  /** データを読み終えたか。読めなかったものがあっても、もう増えなければ true */
+  let bootFinished = false;
+  /** URL が指していて、データか地図を待っているもの。moveMap は、URL に地図の位置がなく、そこへ地図を動かすとき true */
+  let pendingFocus: { readonly hash: string; readonly moveMap: boolean } | null = null;
   /** DuckDB に登録したファイルと、いま表にしているメッシュの大きさ */
   const registered = new Set<string>();
   let tables: { meshSize: MeshSize } | null = null;
@@ -221,6 +265,28 @@ export const createStudy = (): Study => {
 
   const fail = (message: string): void => {
     store.setState({ status: { kind: "error", message }, busy: false });
+  };
+
+  const focusSources = () => {
+    const { facilitiesByKind, medicalAreas: areas } = store.getState();
+    return { facilities: facilitiesByKind, areas };
+  };
+
+  const focusMark = (): FocusMark | null => {
+    const { focus, facilitiesByKind, medicalAreas: areas } = store.getState();
+    if (focus === null) return null;
+    if (focus.kind === "area") {
+      const area = areas.find((a) => a.name === focus.name);
+      return area === undefined ? null : { kind: "area", outline: area.outline };
+    }
+    const facility = facilitiesByKind[focus.kind][focus.idx];
+    return facility === undefined
+      ? null
+      : {
+          kind: "facility",
+          point: [facility.lon, facility.lat],
+          icon: FACILITY_MARK_URLS[focus.kind].normal,
+        };
   };
 
   const draw = (): void => {
@@ -281,6 +347,8 @@ export const createStudy = (): Study => {
       })),
       box: state.clauses.geo,
       boxColor: BOX_COLOR,
+      focus: focusMark(),
+      focusColor: FOCUS_COLOR,
     });
     if (!drawn.ok) fail(`地図を描けなかった（${describe(drawn.error)}）`);
   };
@@ -482,6 +550,54 @@ export const createStudy = (): Study => {
     store.setState({ busy: false });
   };
 
+  /** 探したものの印を付け替え、URL も合わせる */
+  const setFocus = (focus: Focus | null): void => {
+    pendingFocus = null;
+    if (sameFocus(focus, store.getState().focus)) return;
+    store.setState({ focus });
+    replaceHash(formatFocusHash(readHash(), FOCUS_HASH_NAME, focus, focusSources().facilities));
+    draw();
+  };
+
+  const moveToFocus = (focus: Focus, animate: boolean): void => {
+    if (map === null) return;
+    const destination = destinationOf(focus, focusSources());
+    if (destination === null) return;
+    moveToDestination(map, destination, facilityZoom(readPosition(map).width), animate);
+  };
+
+  const focusOn = (focus: Focus): void => {
+    setFocus(focus);
+    moveToFocus(focus, true);
+  };
+
+  /** URL が指すものに、印を付ける。データか地図がまだなら、待ったままにする。データと地図がそろうたびに呼ぶ */
+  const resolvePendingFocus = (): void => {
+    if (pendingFocus === null || map === null) return;
+    const { hash, moveMap } = pendingFocus;
+    const focus = parseFocusHash(hash, FOCUS_HASH_NAME, focusSources());
+    if (focus === null) {
+      // 読み終えても見つからないものは、URL から取り除く。画面にないものを、共有する URL に残さないためである
+      if (bootFinished) {
+        pendingFocus = null;
+        replaceHash(withHashValue(readHash(), FOCUS_HASH_NAME, null));
+      }
+      return;
+    }
+    setFocus(focus);
+    if (moveMap) moveToFocus(focus, false);
+  };
+
+  /** URL の位置に地図を移し、URL が指すものに印を付ける */
+  const followHash = (hash: string): void => {
+    const position = readPositionHash(hash);
+    if (map !== null && position !== null) {
+      jumpToPosition(map, fromBaseZoom(position, readPosition(map).width));
+    }
+    pendingFocus = { hash, moveMap: position === null };
+    resolvePendingFocus();
+  };
+
   const boot = async (): Promise<void> => {
     const [started, json] = await Promise.all([
       startDuckDb(),
@@ -494,14 +610,18 @@ export const createStudy = (): Study => {
     duck = started.value;
     store.setState({ manifest: manifest.value });
     await rebuild();
+    resolvePendingFocus();
     // 境界は、メッシュと施設を出したあとに読む。はじめの表示を待たせないためである
     const areas = await loadMedicalAreas(started.value, manifest.value);
-    if (!areas.ok) {
+    if (areas.ok) {
+      medicalAreas = areas.value;
+      store.setState({ medicalAreas: areas.value.areas });
+      showMedicalAreas();
+    } else {
       store.setState({ medicalAreasError: areas.error });
-      return;
     }
-    medicalAreas = areas.value;
-    showMedicalAreas();
+    bootFinished = true;
+    resolvePendingFocus();
   };
 
   const update = (change: (state: StudyState) => StudyState): void => {
@@ -578,6 +698,18 @@ export const createStudy = (): Study => {
     if (map !== null) easeMapPadding(map, paddingAt(map.map.getContainer().clientWidth));
   };
 
+  const writePosition = (): void => {
+    if (map === null) return;
+    const { position, width } = readPosition(map);
+    replaceHash(formatPositionHash(readHash(), POSITION_HASH_NAME, toBaseZoom(position, width)));
+  };
+
+  /** アドレスバーの URL を書き換えたときと、同じページの別の場所の URL を開いたとき */
+  const onHashChange = (hash: string): void => {
+    setFocus(null);
+    followHash(hash);
+  };
+
   const attachMap = async (container: HTMLElement): Promise<void> => {
     detachMap();
     const generation = mapGeneration;
@@ -599,14 +731,21 @@ export const createStudy = (): Study => {
     map = started.value;
     // 地図を作っている間に、列を開閉していることがある
     map.map.setPadding(paddingAt(container.clientWidth));
+    followHash(readHash());
     const isBoxMode = (): boolean => store.getState().boxMode;
     lockNorthUp(map);
     unwatchMap = [
       keepExtentOnResize(map, paddingAt),
       watchPointer(map, onPointer),
-      watchFacilityClick(map, isBoxMode, (facility) =>
-        update((s) => ({ ...s, clauses: toggleFacility(s.clauses, facility) })),
-      ),
+      // 検索で付けた印は、地図のどこかをクリックすると消える
+      watchMapClick(map, isBoxMode, (facility) => {
+        setFocus(null);
+        if (facility !== null) {
+          update((s) => ({ ...s, clauses: toggleFacility(s.clauses, facility) }));
+        }
+      }),
+      watchMoveEnd(map, writePosition),
+      watchHash(onHashChange),
       watchBoxSelect(map, isBoxMode, (geo) =>
         update((s) => ({ ...s, clauses: withGeo(s.clauses, geo) })),
       ),
@@ -620,6 +759,7 @@ export const createStudy = (): Study => {
     hover,
     boot,
     update,
+    focusOn,
     setBoxMode: (on) => store.setState({ boxMode: on }),
     setPanelOpen,
     setHoverFacility: (facility) => {

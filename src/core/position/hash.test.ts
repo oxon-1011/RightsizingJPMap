@@ -1,6 +1,12 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { formatPositionHash, type MapPosition, parsePositionHash } from "./hash";
+import {
+  formatPositionHash,
+  hashValue,
+  type MapPosition,
+  parsePositionHash,
+  withHashValue,
+} from "./hash";
 
 const RANGE = { minZoom: 4, maxZoom: 16 };
 
@@ -124,5 +130,20 @@ describe("formatPositionHash", () => {
         },
       ),
     );
+  });
+});
+
+describe("hashValue と withHashValue", () => {
+  it("名前の値を読む。名前が途中まで同じものとは取り違えない", () => {
+    expect(hashValue("#map=1&at=area:x", "at")).toBe("area:x");
+    expect(hashValue("#ata=1", "at")).toBeNull();
+    expect(hashValue("", "at")).toBeNull();
+  });
+
+  it("値を足し、置き換え、取り除く。ほかの値と並びは変えない", () => {
+    expect(withHashValue("", "at", "x")).toBe("#at=x");
+    expect(withHashValue("#at=x&map=1", "at", "y")).toBe("#at=y&map=1");
+    expect(withHashValue("#at=x&map=1", "at", null)).toBe("#map=1");
+    expect(withHashValue("#at=x", "at", null)).toBe("");
   });
 });

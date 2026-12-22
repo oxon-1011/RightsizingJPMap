@@ -571,16 +571,21 @@ export const setBasemap = (
 
 /**
  * 範囲が収まるように地図を動かす（docs/design/ui.md の「場所への移動」、D21）。
- * 地図の向きは変えない。fitBounds の既定は北を上に戻すので、いまの向きを渡す
+ * 地図の向きは変えない。fitBounds の既定は北を上に戻すので、いまの向きを渡す。
+ * duration は動かす時間（ミリ秒）で、省けば、MapLibre が距離から決める
  */
-export const fitBBox = (handle: MapHandle, bbox: BBox, padding = 32): void => {
+export const fitBBox = (
+  handle: MapHandle,
+  bbox: BBox,
+  { padding = 32, duration }: { readonly padding?: number; readonly duration?: number } = {},
+): void => {
   const [west, south, east, north] = bbox;
   handle.map.fitBounds(
     [
       [west, south],
       [east, north],
     ],
-    { padding, bearing: handle.map.getBearing() },
+    { padding, bearing: handle.map.getBearing(), ...(duration === undefined ? {} : { duration }) },
   );
 };
 

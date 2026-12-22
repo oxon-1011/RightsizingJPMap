@@ -3,6 +3,7 @@
 // そのため、図形の和を計算しなくても、両側の圏域が違う辺を選ぶだけで、圏域の境界になる。
 // 図形の和を計算できる DuckDB の spatial 拡張は約 23.6MB あり、このためだけに読み込むには大きい。
 
+import type { BBox } from "../data/schema";
 import { err, ok, type Result } from "../result";
 
 /** 経度、緯度の順 */
@@ -18,8 +19,18 @@ export type AreaShape = { readonly area: string; readonly polygons: readonly Pol
 export type MedicalAreas = {
   /** 圏域の境界の線。県の外周も含む */
   readonly lines: readonly (readonly Position[])[];
-  /** 圏域の名前と、それを置く位置（圏域の重心） */
-  readonly labels: readonly { readonly area: string; readonly position: Position }[];
+  readonly areas: readonly MedicalArea[];
+};
+
+export type MedicalArea = {
+  /** 圏域の名前（「佐久」など） */
+  readonly name: string;
+  /** 名前を置く位置（圏域の重心） */
+  readonly position: Position;
+  /** 圏域が収まる範囲。西、南、東、北 */
+  readonly bounds: BBox;
+  /** 圏域の外周の線 */
+  readonly outline: readonly (readonly Position[])[];
 };
 
 const WKB_POLYGON = 3;
@@ -161,30 +172,45 @@ const ringMoment = (
     : { area: Math.abs(area), x: ox + mx / (3 * area), y: oy + my / (3 * area) };
 };
 
-const labelsOf = (shapes: readonly AreaShape[]): MedicalAreas["labels"] => {
-  const sums = new Map<string, { area: number; x: number; y: number }>();
-  for (const { area: name, polygons } of shapes) {
-    const sum = sums.get(name) ?? { area: 0, x: 0, y: 0 };
-    sums.set(name, sum);
-    for (const polygon of polygons) {
-      polygon.forEach((ring, i) => {
-        const { area, x, y } = ringMoment(ring);
-        const signed = i === 0 ? area : -area;
-        sum.area += signed;
-        sum.x += x * signed;
-        sum.y += y * signed;
-      });
-    }
+/** 圏域の重心。面積のない形では null */
+const centroidOf = (polygons: readonly Polygon[]): Position | null => {
+  let area = 0;
+  let x = 0;
+  let y = 0;
+  for (const polygon of polygons) {
+    polygon.forEach((ring, i) => {
+      const moment = ringMoment(ring);
+      const signed = i === 0 ? moment.area : -moment.area;
+      area += signed;
+      x += moment.x * signed;
+      y += moment.y * signed;
+    });
   }
-  return [...sums].flatMap(([area, sum]) =>
-    sum.area > 0 ? [{ area, position: [sum.x / sum.area, sum.y / sum.area] as const }] : [],
-  );
+  return area > 0 ? [x / area, y / area] : null;
 };
 
-/** 市町村の形を圏域ごとにまとめ、境界の線と、名前の位置を求める */
+const boundsOf = (polygons: readonly Polygon[]): BBox => {
+  let [west, south, east, north] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, y] of polygons.flat(2)) {
+    west = Math.min(west, x);
+    south = Math.min(south, y);
+    east = Math.max(east, x);
+    north = Math.max(north, y);
+  }
+  return [west, south, east, north];
+};
+
+/** 市町村の形を圏域ごとにまとめ、境界の線と、圏域ごとの名前の位置、範囲、外周を求める */
 export const medicalAreasOf = (shapes: readonly AreaShape[]): MedicalAreas => ({
   lines: chain(boundaryEdges(shapes)),
-  labels: labelsOf(shapes),
+  areas: [...new Set(shapes.map((s) => s.area))].flatMap((name) => {
+    const own = shapes.filter((s) => s.area === name);
+    const polygons = own.flatMap((s) => s.polygons);
+    const position = centroidOf(polygons);
+    return position === null
+      ? []
+      : [{ name, position, bounds: boundsOf(polygons), outline: chain(boundaryEdges(own)) }];
+  }),
 });
 
 /** 問い合わせ（sql.ts の medicalAreasSql）の結果の行を、圏域の名前を付けた形にする */

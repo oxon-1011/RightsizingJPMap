@@ -102,6 +102,8 @@ export const FIRE_FACILITY_TYPE_LABELS: Readonly<Record<FireFacilityType, string
 type FacilityCommon = {
   /** 施設の表の添字。メッシュの表の最寄りの施設の番号（nearest の idx）と対応する */
   readonly idx: number;
+  /** もとのデータの施設の ID。番号と違い、データを書き出し直しても変わらない。同じ場所の施設をまとめた拠点は、いくつも持つ */
+  readonly ids: readonly string[];
   readonly name: string;
   readonly lon: number;
   readonly lat: number;
@@ -244,9 +246,14 @@ export const meshBaseFromColumns = (
 
 type Row = Readonly<Record<string, unknown>>;
 
+/** 空白で区切った施設の ID。1つもなければ null */
+const facilityIdsOf = (value: unknown): readonly string[] | null =>
+  typeof value === "string" && value !== "" ? value.split(" ") : null;
+
 const fireFacilityFromRow = (row: Row, index: number): Result<FireFacility, string> => {
   const {
     facility_idx: idx,
+    facility_ids: facilityIds,
     facility_kind: type,
     hq_name: hqName,
     station_name: stationName,
@@ -257,6 +264,8 @@ const fireFacilityFromRow = (row: Row, index: number): Result<FireFacility, stri
     ambulance_as_of: ambulancesAsOf,
   } = row;
   if (idx !== index) return err(`施設の番号が連番でない: ${index} 行め`);
+  const ids = facilityIdsOf(facilityIds);
+  if (ids === null) return err(`施設の ID がない: ${index} 行め`);
   if (!isFireFacilityType(type)) return err(`施設の種別が違う: ${index} 行め`);
   if (typeof hqName !== "string") return err(`消防本部の名前がない: ${index} 行め`);
   if (typeof withHq !== "boolean") return err(`with_hq が真偽値でない: ${index} 行め`);
@@ -275,6 +284,7 @@ const fireFacilityFromRow = (row: Row, index: number): Result<FireFacility, stri
   return ok({
     kind: "fire",
     idx,
+    ids,
     type,
     hqName,
     name: stationName ?? hqName,
@@ -289,6 +299,7 @@ const fireFacilityFromRow = (row: Row, index: number): Result<FireFacility, stri
 const hospitalFromRow = (row: Row, index: number): Result<Hospital, string> => {
   const {
     facility_idx: idx,
+    facility_ids: facilityIds,
     facility_name: name,
     address,
     lon,
@@ -298,6 +309,8 @@ const hospitalFromRow = (row: Row, index: number): Result<Hospital, string> => {
     conditions,
   } = row;
   if (idx !== index) return err(`施設の番号が連番でない: ${index} 行め`);
+  const ids = facilityIdsOf(facilityIds);
+  if (ids === null) return err(`施設の ID がない: ${index} 行め`);
   if (typeof name !== "string") return err(`病院の名前がない: ${index} 行め`);
   if (typeof address !== "string") return err(`病院の所在地がない: ${index} 行め`);
   if (typeof lon !== "number" || typeof lat !== "number") {
@@ -309,7 +322,7 @@ const hospitalFromRow = (row: Row, index: number): Result<Hospital, string> => {
   const names = conditions === "" ? [] : conditions.split(" ");
   const known = names.filter(isCondition);
   if (known.length !== names.length) return err(`知らない傷病がある: ${index} 行め`);
-  return ok({ kind: "medical", idx, name, address, lon, lat, beds, asOf, conditions: known });
+  return ok({ kind: "medical", idx, ids, name, address, lon, lat, beds, asOf, conditions: known });
 };
 
 /**

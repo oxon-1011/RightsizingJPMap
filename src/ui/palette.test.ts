@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PlaceCandidate } from "../core/places/search";
-import { PALETTE_COMMANDS, paletteItemKey, paletteItems } from "./palette";
+import { PALETTE_COMMANDS, paletteItemKey, paletteItems, paletteRow } from "./palette";
 
 const NAGANO: PlaceCandidate = {
   place: {
@@ -37,5 +37,23 @@ describe("paletteItems", () => {
   it("全角と半角、空白の違いを無視して突き合わせる", () => {
     expect(paletteItems("ﾌｨﾙﾀ", []).map(paletteItemKey)).toEqual(["command:region"]);
     expect(paletteItems("都道府県 を", []).map(paletteItemKey)).toEqual(["command:region"]);
+  });
+});
+
+describe("paletteRow", () => {
+  it("操作には「操作」を、場所には都道府県名を添える", () => {
+    const [command, place] = paletteItems("県", [
+      {
+        place: { ...NAGANO.place, code: "20201", name: "長野市", kind: "municipality" },
+        match: "prefix",
+        prefName: "長野県",
+      },
+    ]).map(paletteRow);
+    expect(command).toEqual({
+      key: "command:region",
+      name: "表示する都道府県を選ぶ",
+      note: "操作",
+    });
+    expect(place).toEqual({ key: "place:20201", name: "長野市", note: "長野県" });
   });
 });

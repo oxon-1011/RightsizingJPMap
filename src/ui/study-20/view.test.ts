@@ -55,6 +55,7 @@ const table = meshTableOf(base, "any");
 const hospital = (idx: number, patch: Partial<Hospital> = {}): Hospital => ({
   kind: "medical",
   idx,
+  ids: [`medical-${idx}`],
   name: `第${idx}病院`,
   address: "長野県長野市1-1",
   lon: 138,
@@ -68,6 +69,7 @@ const hospital = (idx: number, patch: Partial<Hospital> = {}): Hospital => ({
 const facility = (idx: number, patch: Partial<FireFacility> = {}): FireFacility => ({
   kind: "fire",
   idx,
+  ids: [`fire-${idx}`],
   type: "fire_station",
   hqName: "A 消防本部",
   name: `第${idx}消防署`,

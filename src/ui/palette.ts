@@ -3,6 +3,15 @@
 
 import { normalizePlaceText, type PlaceCandidate } from "../core/places/search";
 
+/** パレットに並べる1行（CommandPalette.tsx）。icon は名前の左に出す画像の URL */
+export type PaletteRow = {
+  readonly key: string;
+  readonly name: string;
+  /** 名前の右に薄く添える言葉。なければ null */
+  readonly note: string | null;
+  readonly icon?: string;
+};
+
 /** パレットから呼べる操作 */
 export type PaletteCommand = {
   readonly id: "region";
@@ -42,6 +51,14 @@ export const paletteItems = (
     ...places.map((candidate): PaletteItem => ({ kind: "place", candidate })),
   ];
 };
+
+/** 画面に並べる1行。場所には都道府県名を、操作には「操作」を添える */
+export const paletteRow = (item: PaletteItem): PaletteRow => ({
+  key: paletteItemKey(item),
+  ...(item.kind === "command"
+    ? { name: item.command.label, note: "操作" }
+    : { name: item.candidate.place.name, note: item.candidate.prefName }),
+});
 
 /** 一覧の項目を見分ける文字列（React の key） */
 export const paletteItemKey = (item: PaletteItem): string =>

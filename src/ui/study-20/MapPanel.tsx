@@ -79,11 +79,13 @@ const HoverCards = () => {
   const facilitiesByKind = useStudyStore((s) => s.facilitiesByKind);
   const condition = useStudyStore((s) => s.state.settings.condition);
   const selected = useStudyStore((s) => s.state.clauses.facilities);
+  const focus = useStudyStore((s) => s.focus);
   if (data === null || result === null) return null;
-  // ポインタを置いている施設を出す。置いていなければ、種類ごとに、最後に選んだ施設を出したままにする
+  // ポインタを置いている施設を出す。置いていなければ検索で探した施設を、それもなければ、種類ごとに、最後に選んだ施設を出したままにする
+  const pointed = hovered ?? (focus !== null && focus.kind !== "area" ? focus : null);
   const refs =
-    hovered !== null
-      ? [hovered]
+    pointed !== null
+      ? [pointed]
       : FACILITY_KINDS.flatMap((kind) => {
           const idx = selected[kind]?.at(-1);
           return idx === undefined ? [] : [{ kind, idx }];
