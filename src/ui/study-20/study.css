@@ -17,3 +17,99 @@ html {
 .study-map-box .maplibregl-canvas-container.maplibregl-interactive {
   cursor: crosshair;
 }
+
+/*
+  左右の列の開閉。地図は枠いっぱいに敷いたまま動かさず、その上の列とカードを transform で滑らせる。
+  幅と、動きの時間と緩急は、StudyPage が core の layout.ts の値を変数で渡す（地図の動きと揃えるため）。
+  --inset-* は、地図の左右のうち、列に隠れている幅である。
+*/
+.study-workspace {
+  --year-height: 6rem;
+  --year-width: calc(var(--left-width) - 1rem);
+  --header-height: 5.5rem;
+  --kpi-height: 10.5rem;
+  --inset-left: var(--left-width);
+  --inset-right: var(--right-width);
+  --drop-left: 0rem;
+  --drop-right: 0rem;
+}
+
+.study-workspace[data-left="closed"] {
+  --inset-left: 0rem;
+  --drop-left: calc(var(--year-height) + 0.5rem);
+}
+
+.study-workspace[data-right="closed"] {
+  --inset-right: 0rem;
+  --drop-right: calc(var(--kpi-height) + 0.25rem);
+}
+
+.study-slide,
+.study-kpi,
+.study-workspace .maplibregl-ctrl-bottom-left,
+.study-workspace .maplibregl-ctrl-bottom-right {
+  transition-property: transform, scale, box-shadow;
+  transition-duration: var(--panel-ms);
+  transition-timing-function: var(--panel-easing);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .study-slide,
+  .study-kpi,
+  .study-workspace .maplibregl-ctrl-bottom-left,
+  .study-workspace .maplibregl-ctrl-bottom-right {
+    transition-duration: 0s;
+  }
+}
+
+.study-panel-left {
+  left: 0;
+  width: var(--left-width);
+  transform: translateX(calc(var(--inset-left) - var(--left-width)));
+  will-change: transform;
+}
+
+.study-panel-right {
+  right: 0;
+  width: var(--right-width);
+  transform: translateX(calc(var(--right-width) - var(--inset-right)));
+  will-change: transform;
+}
+
+/* 列の見出しの下の、空けてある場所に重ねる */
+.study-year {
+  width: var(--year-width);
+  height: var(--year-height);
+  transform: translate(0.5rem, var(--header-height));
+}
+
+.study-workspace[data-left="closed"] .study-year {
+  transform: translate(0.75rem, 0.75rem);
+  box-shadow: var(--shadow-2);
+}
+
+.study-kpis {
+  width: calc(var(--right-width) - 1rem);
+  height: var(--kpi-height);
+}
+
+.study-workspace[data-right="closed"] .study-kpi {
+  box-shadow: var(--shadow-2);
+}
+
+/* 地図の上のもの。見えている部分の縁に付いて動く。列を閉じると、浮いたカードの下に下がる */
+.study-map-left {
+  transform: translate(var(--inset-left), var(--drop-left));
+}
+
+.study-map-right {
+  transform: translate(calc(-1 * var(--inset-right)), var(--drop-right));
+}
+
+.study-workspace .maplibregl-ctrl-bottom-left {
+  transform: translateX(var(--inset-left));
+}
+
+.study-workspace .maplibregl-ctrl-bottom-right {
+  transform: translateX(calc(-1 * var(--inset-right)));
+}

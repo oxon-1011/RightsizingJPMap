@@ -1,8 +1,8 @@
-// 項目ごとの横棒。上から順に並べて描くだけで、並べ替えや条件は知らない。
+// 項目ごとの横棒。上から順に並べて描くだけで、並べ替えや条件は知らない。行の高さは固定で、入りきらない行は縦にスクロールして見る。
 // 薄い棒が all、濃い棒が pass。行を押すと onToggle を、ポインタを置くと onHover を呼ぶ。
 
 import { scaleBand, scaleLinear } from "d3-scale";
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import { type ChartBox, ChartFrame } from "./ChartFrame";
 
 export type RankRow = {
@@ -21,7 +21,12 @@ export type RankBarsProps = {
   /** ポインタが行に入ったら key を、出たら null を渡す */
   readonly onHover: (key: number | null) => void;
   readonly format: (value: number) => string;
+  /** 見えるところまでスクロールする行の key。この値か、その行の順位が変わったときに効く。なければ null */
+  readonly reveal: number | null;
 };
+
+/** 1行の高さ。単位は 1/16 rem */
+const ROW_HEIGHT = 23;
 
 /** 値を書く欄の幅 */
 const VALUE_WIDTH = 78;
@@ -100,6 +105,27 @@ const Body = (props: RankBarsProps & { readonly box: ChartBox }) => {
   );
 };
 
-export const RankBars = (props: RankBarsProps) => (
-  <ChartFrame label={props.label}>{(box) => <Body {...props} box={box} />}</ChartFrame>
-);
+export const RankBars = (props: RankBarsProps) => {
+  const { rows, reveal } = props;
+  const ref = useRef<HTMLDivElement | null>(null);
+  const index = rows.findIndex((row) => row.key === reveal);
+  const count = rows.length;
+  // 地図の印から選んだ項目や、条件を変えて順位の動いた項目の行を見せる。
+  // scrollIntoView は、外側の要素までスクロールさせるので使わない
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el === null || reveal === null || index < 0) return;
+    const height = el.scrollHeight / count;
+    const top = index * height;
+    if (top < el.scrollTop) el.scrollTop = top;
+    else if (top + height > el.scrollTop + el.clientHeight)
+      el.scrollTop = top + height - el.clientHeight;
+  }, [reveal, index, count]);
+  return (
+    <div ref={ref} className="chart-rank-scroll size-full overflow-y-auto overscroll-contain">
+      <div style={{ height: `${(rows.length * ROW_HEIGHT) / 16}rem` }}>
+        <ChartFrame label={props.label}>{(box) => <Body {...props} box={box} />}</ChartFrame>
+      </div>
+    </div>
+  );
+};

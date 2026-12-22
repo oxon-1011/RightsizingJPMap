@@ -1,20 +1,36 @@
-// 検討ページ（study-20）。16:9 の枠に、左から、設定と条件、地図、集計値とグラフを並べ、下の帯に注記と出典を置く。
+// 検討ページ（study-20）。16:9 の枠に地図を敷き、左に設定と条件、右に集計値とグラフの列を重ね、下の帯に注記と出典を置く。
+// 左右の列は閉じられる。閉じても、年と集計値は地図の上に残す。
 // 枠の拡大と縮小は study.css が行う。
 
+import type { CSSProperties } from "react";
 import { ATTRIBUTION_DETAILS_URL } from "../../app/links";
 import { useStudyStore } from "../../app/study-20/instance";
+import { PANEL_EASING_CSS, PANEL_MS, PANEL_SHARE } from "../../core/study-20/layout";
 import { ON_SCENE_MIN } from "../../core/study-20/mesh-table";
 import { BASE_YEAR } from "../../core/study-20/sql";
 import { Link } from "../dads/Link";
 import { ChartsPanel } from "./ChartsPanel";
+import { KpiCards } from "./KpiCards";
 import { MapPanel } from "./MapPanel";
 import { SettingsPanel } from "./SettingsPanel";
+import { SidePanel } from "./SidePanel";
+import { YearCard } from "./YearCard";
 
 /** OpenStreetMap の著作権とライセンスのページ。到達時間は、OpenStreetMap の道路のデータから計算した */
 const OSM_COPYRIGHT_URL = "https://www.openstreetmap.org/copyright";
 
+/** study.css に渡す、列の幅と動き。地図の余白と同じ値を使う */
+const LAYOUT_VARS = {
+  "--left-width": `${PANEL_SHARE.left * 100}rem`,
+  "--right-width": `${PANEL_SHARE.right * 100}rem`,
+  "--panel-ms": `${PANEL_MS}ms`,
+  "--panel-easing": PANEL_EASING_CSS,
+} as CSSProperties;
+
+// 文字は 9/16 rem（DADS の段階にない大きさ）で、本文の 14/16 rem より小さくする（持ち主、2026-12-22）。
+// 色は、白との比が 4.5 以上になるいちばん薄いグレー（SolidGray 536、4.54）
 const Notes = () => (
-  <footer className="col-span-3 flex flex-col gap-1 bg-white px-4 py-1 text-oln-14N-100 text-solid-gray-600">
+  <footer className="flex flex-col bg-white px-4 py-1 text-[0.5625rem] text-solid-gray-536 leading-[1.4] [&_svg]:size-2.5">
     <p className="truncate">
       総所要時間は、消防の施設からメッシュまでと、そこから病院までを車で走る時間の推計に、現場での活動の{" "}
       {ON_SCENE_MIN} 分（全国の平均）を足した値で、通報からの時間ではない。対象は {BASE_YEAR}{" "}
@@ -44,12 +60,26 @@ const Notes = () => (
 
 export const StudyPage = () => {
   const status = useStudyStore((s) => s.status);
+  const panels = useStudyStore((s) => s.panels);
   return (
     <main className="grid h-dvh place-items-center overflow-hidden bg-solid-gray-800 font-sans">
-      <div className="study-stage relative grid grid-cols-[2fr_6fr_4fr] grid-rows-[minmax(0,1fr)_auto] bg-solid-gray-100">
-        <SettingsPanel />
-        <MapPanel />
-        <ChartsPanel />
+      <div className="study-stage relative grid grid-rows-[minmax(0,1fr)_auto] bg-solid-gray-100">
+        <div
+          className="study-workspace relative overflow-clip"
+          style={LAYOUT_VARS}
+          data-left={panels.left ? "open" : "closed"}
+          data-right={panels.right ? "open" : "closed"}
+        >
+          <YearCard />
+          <SidePanel side="left" name="設定の列" className="bg-white">
+            <SettingsPanel />
+          </SidePanel>
+          <MapPanel />
+          <KpiCards />
+          <SidePanel side="right" name="グラフの列" className="bg-solid-gray-100">
+            <ChartsPanel />
+          </SidePanel>
+        </div>
         <Notes />
         {status.kind !== "ready" && (
           <div

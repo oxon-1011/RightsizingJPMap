@@ -149,36 +149,36 @@ describe("kpis", () => {
 
 describe("rankRows", () => {
   it("ほかの条件を満たす人口の多い順に並べ、同じ名前の署には消防本部の名前を添える", () => {
-    const rows = rankRows(facilities, all.facilities.fire.pop, [], 2, "any");
-    expect(rows.map((r) => r.key)).toEqual([1, 0]);
+    const rows = rankRows(facilities, all.facilities.fire.pop, [], "any");
+    expect(rows.map((r) => r.key)).toEqual([1, 0, 2]);
     expect(rows[0]).toMatchObject({ label: "南部消防署（A 消防本部）", all: 600, pass: 600 });
     expect(rows[1]).toMatchObject({ label: "第0消防署", all: 400, pass: 400, selected: false });
   });
 
   it("条件を当てると、満たす分の順に並べ替える", () => {
-    const rows = rankRows(facilities, far.facilities.fire.pop, [], 2, "any");
-    expect(rows.map((r) => r.key)).toEqual([0, 1]);
+    const rows = rankRows(facilities, far.facilities.fire.pop, [], "any");
+    expect(rows.map((r) => r.key)).toEqual([0, 1, 2]);
     expect(rows[0]).toMatchObject({ all: 400, pass: 300 });
   });
 
-  it("選んでいる施設は、順位が下でも末尾に足す", () => {
-    const rows = rankRows(facilities, all.facilities.fire.pop, [2], 1, "any");
-    expect(rows.map((r) => r.key)).toEqual([1, 2]);
-    expect(rows[1]?.selected).toBe(true);
+  it("最寄りのメッシュがない施設も、末尾に並べる", () => {
+    const rows = rankRows(facilities, all.facilities.fire.pop, [2], "any");
+    expect(rows.map((r) => r.key)).toEqual([1, 0, 2]);
+    expect(rows[2]).toMatchObject({ all: 0, selected: true });
   });
 
   it("病院の棒は、病院の集計を渡して作る。メッシュの数の集計も、同じ並べ方にする", () => {
-    const byPop = rankRows(hospitals, far.facilities.medical.pop, [], 2, "any");
+    const byPop = rankRows(hospitals, far.facilities.medical.pop, [], "any");
     expect(byPop.map((r) => r.key)).toEqual([1, 0]);
     expect(byPop[0]).toMatchObject({ label: "第1病院", all: 900, pass: 300, selected: false });
-    const byMeshes = rankRows(hospitals, all.facilities.medical.meshes, [], 2, "any");
+    const byMeshes = rankRows(hospitals, all.facilities.medical.meshes, [], "any");
     expect(byMeshes[0]).toMatchObject({ key: 1, all: 2, pass: 2 });
   });
 
   it("傷病を選ぶと、対応する病院だけを並べる。消防の施設は、傷病によらず並べる", () => {
-    const rows = rankRows(hospitals, all.facilities.medical.pop, [], 2, "stroke");
+    const rows = rankRows(hospitals, all.facilities.medical.pop, [], "stroke");
     expect(rows.map((r) => r.key)).toEqual([0]);
-    expect(rankRows(facilities, all.facilities.fire.pop, [], 5, "stroke")).toHaveLength(3);
+    expect(rankRows(facilities, all.facilities.fire.pop, [], "stroke")).toHaveLength(3);
     expect(candidateCount(hospitals, "stroke")).toBe(1);
     expect(candidateCount(hospitals, "any")).toBe(2);
     expect(candidateCount(facilities, "stroke")).toBe(3);

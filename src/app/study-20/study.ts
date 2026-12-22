@@ -33,6 +33,7 @@ import {
   type Study20Manifest,
   study20DataUrl,
 } from "../../core/study-20/data";
+import { mapPaddingOf, PANELS_OPEN, type PanelSide, type Panels } from "../../core/study-20/layout";
 import { ACCENT_HEX, FACILITY_MARK_URLS } from "../../core/study-20/marks";
 import {
   areaShapesFromRows,
@@ -80,6 +81,7 @@ import {
 import { fetchJson, queryColumns } from "../../io/study-data";
 import {
   addMedicalAreas,
+  easeMapPadding,
   type FacilityPoint,
   facilityKindOfLayer,
   keepExtentOnResize,
@@ -117,6 +119,8 @@ export type StudyStoreState = {
   readonly result: CrossfilterResult | null;
   /** 「範囲で選ぶ」を押している間は true。地図の通常のドラッグが、矩形の選択になる */
   readonly boxMode: boolean;
+  /** 左右の列を開いているか */
+  readonly panels: Panels;
 };
 
 /** ポインタの下のもの。動かすたびに変わるので、集計のストアと分ける */
@@ -154,6 +158,8 @@ export type Study = {
   /** 設定と条件を変える。年かメッシュの大きさが変われば、メッシュの表を読み直す */
   readonly update: (change: (state: StudyState) => StudyState) => void;
   readonly setBoxMode: (on: boolean) => void;
+  /** 左右の列を開くか閉じる。地図の見えている部分が変わるので、地図も合わせて動かす */
+  readonly setPanelOpen: (side: PanelSide, open: boolean) => void;
   /** グラフの側から、ポインタを置いている施設を知らせる */
   readonly setHoverFacility: (facility: FacilityRef | null) => void;
   readonly attachMap: (container: HTMLElement) => Promise<void>;
@@ -173,6 +179,7 @@ export const createStudy = (): Study => {
     busy: false,
     result: null,
     boxMode: false,
+    panels: PANELS_OPEN,
   }));
   const hover = createStore<StudyHoverState>(() => ({ mesh: -1, facility: null }));
 
@@ -561,6 +568,16 @@ export const createStudy = (): Study => {
     medicalAreasAdded = false;
   };
 
+  /** いまの列の開閉での、地図の余白 */
+  const paddingAt = (width: number) => mapPaddingOf(store.getState().panels, width);
+
+  const setPanelOpen = (side: PanelSide, open: boolean): void => {
+    const { panels } = store.getState();
+    if (panels[side] === open) return;
+    store.setState({ panels: { ...panels, [side]: open } });
+    if (map !== null) easeMapPadding(map, paddingAt(map.map.getContainer().clientWidth));
+  };
+
   const attachMap = async (container: HTMLElement): Promise<void> => {
     detachMap();
     const generation = mapGeneration;
@@ -569,6 +586,7 @@ export const createStudy = (): Study => {
       styleUrl: publicFileUrl(BASEMAP_STYLE_FILE),
       adminTilesUrl: baseDataUrl(DATA_FILES.adminTiles),
       bounds: STUDY20_REGION.bounds,
+      padding: paddingAt(container.clientWidth),
       attributionDetailsUrl: ATTRIBUTION_DETAILS_URL,
       positionHashName: null,
     });
@@ -579,10 +597,12 @@ export const createStudy = (): Study => {
       return;
     }
     map = started.value;
+    // 地図を作っている間に、列を開閉していることがある
+    map.map.setPadding(paddingAt(container.clientWidth));
     const isBoxMode = (): boolean => store.getState().boxMode;
     lockNorthUp(map);
     unwatchMap = [
-      keepExtentOnResize(map),
+      keepExtentOnResize(map, paddingAt),
       watchPointer(map, onPointer),
       watchFacilityClick(map, isBoxMode, (facility) =>
         update((s) => ({ ...s, clauses: toggleFacility(s.clauses, facility) })),
@@ -601,6 +621,7 @@ export const createStudy = (): Study => {
     boot,
     update,
     setBoxMode: (on) => store.setState({ boxMode: on }),
+    setPanelOpen,
     setHoverFacility: (facility) => {
       if (!sameFacility(hover.getState().facility, facility)) hover.setState({ facility });
     },

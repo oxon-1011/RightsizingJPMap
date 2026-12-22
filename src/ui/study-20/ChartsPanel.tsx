@@ -1,4 +1,4 @@
-// 右の列。いちばん上に集計値、その下に変数ごとのヒストグラム、2つの変数の濃淡の図、施設ごとの棒を置く。
+// 右の列。いちばん上に集計値（KpiCards.tsx）の場所を空け、その下に変数ごとのヒストグラム、2つの変数の濃淡の図、施設ごとの棒を置く。
 
 import type { ReactNode } from "react";
 import { study, useStudyHover, useStudyStore } from "../../app/study-20/instance";
@@ -24,10 +24,7 @@ import {
 import { Heatmap } from "../charts/Heatmap";
 import { Histogram } from "../charts/Histogram";
 import { RankBars } from "../charts/RankBars";
-import { formatCount, kpis, markerAt, nearestLabel, rankRows, WEIGHT_UNIT_LABELS } from "./view";
-
-/** 施設ごとの棒に並べる行の数 */
-const RANK_LIMIT = 8;
+import { formatCount, markerAt, nearestLabel, rankRows, WEIGHT_UNIT_LABELS } from "./view";
 
 const NO_TIME_TEXT = "この時間のデータがない";
 
@@ -48,29 +45,6 @@ const Panel = ({ title, aside, children }: PanelProps) => (
     <div className="min-h-0 flex-1">{children}</div>
   </section>
 );
-
-const Kpis = () => {
-  const result = useStudyStore((s) => s.result);
-  const timeMode = useStudyStore((s) => s.state.settings.timeMode);
-  const hasTime = useStudyStore((s) => s.data?.hasTime[timeMode] ?? false);
-  const thresholdMin = useStudyStore((s) => s.state.settings.thresholdMin);
-  const year = useStudyStore((s) => s.loaded?.year ?? null);
-  if (result === null) return null;
-  return (
-    <ul className="grid grid-cols-3 gap-2">
-      {kpis(result, thresholdMin, hasTime, timeMode).map((kpi) => (
-        <li key={kpi.label} className="flex flex-col gap-1 rounded-8 bg-white p-2">
-          <p className="text-dns-14N-130 text-solid-gray-600">
-            {kpi.label}
-            {year !== null && `（${year} 年）`}
-          </p>
-          <p className="text-std-24B-150 text-solid-gray-900 tabular-nums">{kpi.value}</p>
-          <p className="text-dns-14N-130 text-solid-gray-600">{kpi.note}</p>
-        </li>
-      ))}
-    </ul>
-  );
-};
 
 type VarHistogramProps = {
   readonly varKey: VarKey;
@@ -214,6 +188,12 @@ const FacilityRank = () => {
   const selected = useStudyStore((s) => s.state.clauses.facilities[kind]);
   if (data === null || result === null) return null;
   const title = `${nearestLabel(kind, settings.condition)}ごとの人口`;
+  const rows = rankRows(
+    facilities,
+    result.facilities[kind].pop,
+    selected ?? [],
+    settings.condition,
+  );
   return (
     <Panel
       title={title}
@@ -237,20 +217,17 @@ const FacilityRank = () => {
               ))}
             </select>
           )}
-          <p>上位 {RANK_LIMIT}</p>
+          <p>全 {formatCount(rows.length)}</p>
         </div>
       }
     >
       {data.hasTime[kind] ? (
         <RankBars
+          // 並べる施設が替わったら、作り直して先頭から見せる
+          key={`${kind}:${settings.condition}`}
           label={title}
-          rows={rankRows(
-            facilities,
-            result.facilities[kind].pop,
-            selected ?? [],
-            RANK_LIMIT,
-            settings.condition,
-          )}
+          rows={rows}
+          reveal={selected?.at(-1) ?? null}
           onToggle={(idx) =>
             study.update((s) => ({ ...s, clauses: toggleFacility(s.clauses, { kind, idx }) }))
           }
@@ -288,8 +265,8 @@ const TimeHistogram = () => {
 };
 
 export const ChartsPanel = () => (
-  <div className="grid min-h-0 min-w-0 grid-rows-[auto_auto_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)] gap-2 p-2">
-    <Kpis />
+  <div className="grid size-full grid-rows-[var(--kpi-height)_auto_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)] gap-2 p-2">
+    <div />
     <ChartLegend />
     <div className="grid min-h-0 grid-cols-2 gap-2">
       <TimeHistogram />

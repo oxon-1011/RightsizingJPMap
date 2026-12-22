@@ -118,15 +118,13 @@ const facilityLabel = (facility: Facility, duplicated: ReadonlySet<string>): str
     : facility.name;
 
 /**
- * 施設ごとの棒の行。その施設が最寄りのメッシュの人口を、ほかの条件を満たす分の多い順に limit 行まで並べる。
+ * 施設ごとの棒の行。その施設が最寄りのメッシュの人口を、ほかの条件を満たす分の多い順に、すべて並べる。
  * 選んだ傷病に対応しない病院は並べない。
- * 選んでいる施設は、順位が下でも末尾に足す（棒から選択を外せるようにする）。
  */
 export const rankRows = (
   facilities: readonly Facility[],
   { all, pass }: Layers,
   selected: readonly number[],
-  limit: number,
   condition: ConditionChoice,
 ): readonly RankRow[] => {
   const duplicated = duplicatedNames(facilities);
@@ -134,9 +132,7 @@ export const rankRows = (
     .filter((f) => isCandidate(f, condition))
     .map((f) => f.idx)
     .sort((a, b) => (pass[b] ?? 0) - (pass[a] ?? 0) || (all[b] ?? 0) - (all[a] ?? 0) || a - b);
-  const top = order.slice(0, limit);
-  const shown = [...top, ...selected.filter((idx) => !top.includes(idx))];
-  return shown.flatMap((idx) => {
+  return order.flatMap((idx) => {
     const facility = facilities[idx];
     if (facility === undefined) return [];
     return [

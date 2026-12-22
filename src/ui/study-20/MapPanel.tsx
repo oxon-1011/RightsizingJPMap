@@ -1,4 +1,4 @@
-// 中央の列。地図と、その上に重ねる凡例、矩形の選択の切り替え、ポインタの下のメッシュと施設のカードを置く。
+// 枠いっぱいの地図と、その上に重ねる凡例、矩形の選択の切り替え、ポインタの下のメッシュと施設のカードを置く。
 
 import { study, useStudyHover, useStudyStore } from "../../app/study-20/instance";
 import {
@@ -29,7 +29,7 @@ const MapLegend = () => {
   const { colorBy } = settings;
   const def = VARS[colorBy];
   return (
-    <div className="flex w-60 flex-col gap-2 rounded-8 bg-white p-3 shadow-2">
+    <div className="flex w-(--year-width) flex-col gap-2 rounded-8 bg-white p-3 shadow-2">
       <Select
         blockSize="sm"
         className="w-full"
@@ -112,14 +112,11 @@ export const MapPanel = () => {
   const boxMode = useStudyStore((s) => s.boxMode);
   const hasBox = useStudyStore((s) => s.state.clauses.geo !== null);
   return (
-    <section
-      aria-label="地図"
-      className={`relative min-h-0 min-w-0 ${boxMode ? "study-map-box" : ""}`}
-    >
+    <section aria-label="地図" className={`absolute inset-0 z-0 ${boxMode ? "study-map-box" : ""}`}>
       {/* relative と overflow-hidden は、MapLibre が要素に付けるクラスと同じ指定である。
           開発時の StrictMode で地図を2回つなぐと、先の地図の片付けがそのクラスを外すので、こちらでも持つ */}
       <div ref={attachMapElement} className="relative size-full overflow-hidden" />
-      <div className="absolute top-3 left-3 flex flex-col items-start gap-2">
+      <div className="study-map-left study-slide absolute top-3 left-3 flex flex-col items-start gap-2">
         <MapLegend />
         <div className="flex flex-col items-start gap-1 rounded-8 bg-white p-2 shadow-2">
           <Button
@@ -139,7 +136,8 @@ export const MapPanel = () => {
           </p>
         </div>
       </div>
-      <div className="pointer-events-none absolute top-3 right-3 flex flex-col items-end gap-2">
+      {/* 右の余白は、列の縁のボタンの幅より広く取る */}
+      <div className="study-map-right study-slide pointer-events-none absolute top-3 right-9 flex flex-col items-end gap-2">
         <HoverCards />
       </div>
     </section>

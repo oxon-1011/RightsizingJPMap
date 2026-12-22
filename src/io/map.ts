@@ -12,6 +12,7 @@ import {
   type LayerSpecification,
   Map as MapLibreMap,
   NavigationControl,
+  type PaddingOptions,
   ScaleControl,
   setWorkerUrl,
 } from "maplibre-gl";
@@ -133,6 +134,8 @@ export type StartMapOptions = {
   readonly adminTilesUrl: string;
   /** 最初に映す範囲 */
   readonly bounds: BBox;
+  /** 地図の上に重ねたものに隠れる幅。bounds は、残りの見えている部分に収める。省けば、要素の全体に収める */
+  readonly padding?: PaddingOptions;
   /** 出典の表示の「出典の詳細」のリンク先 */
   readonly attributionDetailsUrl: string;
   /**
@@ -407,6 +410,12 @@ export const startMap = async (options: StartMapOptions): Promise<Result<MapHand
     });
   } catch (e) {
     return err({ kind: "create-failed", message: messageOf(e) });
+  }
+  if (options.padding !== undefined) {
+    map.setPadding(options.padding);
+    if (position === null) {
+      map.fitBounds([west, south, east, north], { duration: 0 });
+    }
   }
   if (positionHashName !== null) {
     syncPositionHash(map, positionHashName);

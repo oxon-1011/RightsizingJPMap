@@ -9,6 +9,7 @@ import type { MeshLayerSpec } from "../core/render/mesh";
 import { err, ok, type Result } from "../core/result";
 import type { GeoBox } from "../core/study-20/crossfilter";
 import { FACILITY_KINDS, type FacilityKind } from "../core/study-20/data";
+import { type MapPadding, PANEL_MS, panelEasing } from "../core/study-20/layout";
 import { FACILITY_MARK_SIZE, type FacilityMarkUrls } from "../core/study-20/marks";
 import type { MedicalAreas } from "../core/study-20/medical-area";
 import type { FacilityRef } from "../core/study-20/mesh-table";
@@ -267,15 +268,22 @@ export const lockNorthUp = (handle: MapHandle): void => {
 /**
  * 地図の要素の大きさが変わっても、映っている範囲が変わらないように、ズームを合わせる。
  * 検討ページは、窓の大きさに合わせて枠ごと拡大、縮小するので、地図もそれに合わせる。
+ * 左右の列に隠れる余白も、paddingAt で新しい幅のものにする。
  * 返した関数で、合わせるのをやめる。
  */
-export const keepExtentOnResize = (handle: MapHandle): (() => void) => {
+export const keepExtentOnResize = (
+  handle: MapHandle,
+  paddingAt: (width: number) => MapPadding,
+): (() => void) => {
   const { map } = handle;
   let width = map.getContainer().clientWidth;
   const onResize = (): void => {
     const next = map.getContainer().clientWidth;
     if (width > 0 && next > 0 && next !== width) {
-      map.setZoom(map.getZoom() + Math.log2(next / width));
+      map.jumpTo({
+        zoom: map.getZoom() + Math.log2(next / width),
+        padding: paddingAt(next),
+      });
     }
     width = next;
   };
@@ -283,6 +291,14 @@ export const keepExtentOnResize = (handle: MapHandle): (() => void) => {
   return () => {
     map.off("resize", onResize);
   };
+};
+
+/**
+ * 左右の列の開閉に合わせて、地図の余白を変える。映っている中心の場所が、見えている部分の中央へ滑る。
+ * 緩急と時間は、列の動き（study.css）と同じにする。動きを減らす設定の環境では、MapLibre が動きを省く。
+ */
+export const easeMapPadding = ({ map }: MapHandle, padding: MapPadding): void => {
+  map.easeTo({ padding, duration: PANEL_MS, easing: panelEasing });
 };
 
 /** ドラッグとみなす、押した位置からの動き（画素）。これより小さければ、クリックとして扱う */

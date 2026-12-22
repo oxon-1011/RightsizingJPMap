@@ -103,6 +103,12 @@
   shape-rendering: auto;
 }
 
+/* スクロールバーが値の文字に重ならないよう、場所を空けておく */
+.chart-rank-scroll {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
 .chart-rank-row {
   cursor: pointer;
   outline: none;
