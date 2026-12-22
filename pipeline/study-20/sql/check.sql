@@ -96,3 +96,60 @@ UNION ALL SELECT 'mesh_500m', count(*) FROM mesh_500m
 UNION ALL SELECT 'pop_1km', count(*) FROM pop_1km
 UNION ALL SELECT 'pop_500m', count(*) FROM pop_500m;
 SELECT "year", round(sum(ptn))::BIGINT AS population_1km FROM pop_1km GROUP BY 1 ORDER BY 1;
+
+-- マスタ（pipeline/study-20/master/）。もとの統計の合計と合うことを確かめる
+CREATE VIEW ems_rate AS FROM read_csv(getvariable('master_dir') || '/ems_transport_rate.csv', header = true);
+CREATE VIEW age_map AS FROM read_csv(getvariable('master_dir') || '/age_class_map.csv', header = true);
+CREATE VIEW areas AS FROM read_csv(out_file('secondary_medical_area.csv'), header = true, all_varchar = true);
+SELECT must((SELECT sum(transported) = 6769172 AND sum(population_thousand) = 123802 FROM ems_rate),
+            '搬送率の表の合計は、全国の搬送人員（6,769,172 人）と総人口（123,802 千人）である');
+SELECT must((SELECT count(DISTINCT age_class) = 20 AND min(age_class) = 'PT01' AND max(age_class) = 'PT20' FROM age_map),
+            '年齢の対応は、5 歳階級の PT01 から PT20 までのすべてを持つ');
+-- 各歳別の人口は千人の単位に丸めてあるので、足し上げると公表の合計と数千人ずれる
+SELECT must((SELECT count(*) = 6 AND bool_and(abs(m.p - r.population_thousand) <= 5)
+             FROM (SELECT age_group, sum(population_thousand) AS p FROM age_map GROUP BY 1) m
+             FULL JOIN ems_rate r USING (age_group)),
+            '年齢の対応の人口は、区分ごとに、搬送率の表の人口と丸めの差の範囲で合う');
+-- 圏域ごとの市町村の数は、第3期信州保健医療総合計画の第6編の表2による
+SELECT must((SELECT count(*) = 77 AND count(DISTINCT lg_code5) = 77 FROM areas), '二次医療圏の対応表に、77 の市町村が1回ずつある');
+SELECT must((SELECT count(*) = 10 AND bool_and(a.n IS NOT DISTINCT FROM e.n)
+             FROM (SELECT area, count(*) AS n FROM areas GROUP BY 1) a
+             FULL JOIN (VALUES ('佐久', 11), ('上小', 4), ('諏訪', 6), ('上伊那', 8), ('飯伊', 14),
+                               ('木曽', 6), ('松本', 8), ('大北', 5), ('長野', 9), ('北信', 6)) e(area, n) USING (area)),
+            '二次医療圏は 10 で、市町村の数が計画の表と合う');
+
+-- 推計搬送人員
+SELECT must((SELECT count(*) = 0 FROM (FROM pop_1km UNION ALL FROM pop_500m)
+             WHERE (demand IS NULL) <> (masked OR "year" = 2020) OR demand < 0 OR isnan(demand)),
+            '推計搬送人員がないのは、秘匿の印のある行と 2020 年だけで、負の値はない');
+-- 率は、いちばん低い区分（7〜17 歳）と高い区分（85 歳以上）の間に入る
+SELECT must((SELECT count(*) = 0 FROM (FROM pop_1km UNION ALL FROM pop_500m)
+             WHERE demand IS NOT NULL AND ptn > 0 AND demand / ptn NOT BETWEEN 0.0199 AND 0.2490),
+            '推計搬送人員と人口の比は、年齢の区分の率の範囲に入る');
+
+-- 傷病ごとの最寄りの病院
+CREATE VIEW nearest_by_condition AS
+  SELECT regexp_extract(filename, 'nearest_medical_([a-z_]+)_(1km|500m)[.]parquet$', 1) AS condition,
+         regexp_extract(filename, 'nearest_medical_([a-z_]+)_(1km|500m)[.]parquet$', 2) AS size, *
+  FROM read_parquet(out_file('nearest_medical_*_*.parquet'), filename = true);
+CREATE VIEW nearest_any AS
+  SELECT '1km' AS size, * FROM read_parquet(out_file('nearest_medical_1km.parquet'))
+  UNION ALL SELECT '500m', * FROM read_parquet(out_file('nearest_medical_500m.parquet'));
+SELECT must((SELECT count(DISTINCT (condition, size)) = 12 AND count(*) = count(DISTINCT (condition, size, mesh_code))
+             FROM nearest_by_condition), '傷病ごとの最寄りの表は、6 つの傷病と 2 つの大きさの組にあり、メッシュに重複がない');
+SELECT must((SELECT count(*) = 6 * (SELECT count(*) FROM nearest_any) FROM nearest_by_condition)
+            AND (SELECT count(*) = 0 FROM nearest_by_condition c ANTI JOIN nearest_any a USING (size, mesh_code)),
+            '傷病ごとの最寄りの表は、すべての病院での最寄りの表と同じメッシュを持つ');
+SELECT must((SELECT count(*) = 0 FROM nearest_by_condition c JOIN nearest_any a USING (size, mesh_code)
+             WHERE c.time_sec < a.time_sec), '傷病ごとの時間は、すべての病院での時間より短くならない');
+SELECT must((SELECT count(*) = 0 FROM nearest_by_condition c LEFT JOIN hospitals h USING (site_idx)
+             WHERE NOT coalesce(list_contains(h.conditions, c.condition), false)),
+            '傷病ごとの最寄りの病院は、その傷病に対応する病院である');
+
+SELECT condition, size, count(DISTINCT site_idx) AS nearest_hospitals, round(median(time_sec) / 60, 1) AS median_min,
+       round(max(time_sec) / 60, 1) AS max_min
+FROM nearest_by_condition GROUP BY 1, 2 ORDER BY 1, 2;
+SELECT unnest(conditions) AS condition, count(*) AS hospitals FROM hospitals GROUP BY 1 ORDER BY 1;
+SELECT "year", round(sum(demand))::BIGINT AS demand_1km,
+       round(100 * sum(ptn) FILTER (masked) / sum(ptn), 2) AS masked_pop_pct
+FROM pop_1km WHERE "year" > 2020 GROUP BY 1 ORDER BY 1;

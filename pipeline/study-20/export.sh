@@ -14,6 +14,7 @@ ROOT_DIR="$(cd "$HERE/../.." && pwd)"
 SQL_DIR="$HERE/sql"
 RAW_DIR="$ROOT_DIR/pipeline/.cache/study-20"
 OUT_DIR="$HERE/out"
+MASTER_DIR="$HERE/master"
 
 # もとの表の名前は公開しないので、ここには書かない。Git に入れない tables.env か、環境変数で渡す（fetch だけが使う）
 PREF_CODE=20
@@ -59,11 +60,14 @@ stage_fetch() {
     die "もとの表の名前がない。tables.env.example を tables.env に写して、値を入れる"
   mkdir -p "$RAW_DIR"
   log "BigQuery から書き出す"
-  bq_csv facilities_fire "$SQL_DIR/bq_facilities_fire.sql" "fire_station_table=$FIRE_STATION_TABLE"
+  bq_csv facilities_fire "$SQL_DIR/bq_facilities_fire.sql" \
+    "fire_station_table=$FIRE_STATION_TABLE" "known_links_table=$FIRE_LINKS_1KM_TABLE"
   bq_csv links_fire_1km "$SQL_DIR/bq_links_fire.sql" \
-    "fire_station_table=$FIRE_STATION_TABLE" "links_table=$FIRE_LINKS_1KM_TABLE"
+    "fire_station_table=$FIRE_STATION_TABLE" "links_table=$FIRE_LINKS_1KM_TABLE" \
+    "known_links_table=$FIRE_LINKS_1KM_TABLE"
   bq_csv links_fire_500m "$SQL_DIR/bq_links_fire.sql" \
-    "fire_station_table=$FIRE_STATION_TABLE" "links_table=$FIRE_LINKS_500M_TABLE"
+    "fire_station_table=$FIRE_STATION_TABLE" "links_table=$FIRE_LINKS_500M_TABLE" \
+    "known_links_table=$FIRE_LINKS_1KM_TABLE"
   bq_csv facilities_medical "$SQL_DIR/bq_facilities_medical.sql" "medi_facility_table=$MEDI_FACILITY_TABLE"
   bq_csv links_medical_1km "$SQL_DIR/bq_links_medical.sql" \
     "medi_facility_table=$MEDI_FACILITY_TABLE" "links_table=$MEDI_LINKS_1KM_TABLE"
@@ -87,9 +91,9 @@ stage_convert() {
   mkdir -p "$OUT_DIR"
   duckdb -bail -batch -no-init \
     -cmd "SET VARIABLE raw_dir = '$RAW_DIR'; SET VARIABLE out_dir = '$OUT_DIR';
-SET VARIABLE exported_at = '$(date -u +%Y-%m-%dT%H:%M:%SZ)';" \
+SET VARIABLE master_dir = '$MASTER_DIR'; SET VARIABLE exported_at = '$(date -u +%Y-%m-%dT%H:%M:%SZ)';" \
     < "$SQL_DIR/to_parquet.sql"
-  (cd "$OUT_DIR" && shasum -a 256 -- *.parquet manifest.json > SHA256SUMS)
+  (cd "$OUT_DIR" && shasum -a 256 -- *.parquet *.csv manifest.json > SHA256SUMS)
   ls -l "$OUT_DIR"
 }
 
@@ -98,7 +102,8 @@ LINK_SETS=("fire 1km" "fire 500m" "medical 1km" "medical 500m")
 
 stage_check() {
   log "検査する"
-  duckdb -bail -batch -no-init -cmd "SET VARIABLE out_dir = '$OUT_DIR';" < "$SQL_DIR/check.sql"
+  duckdb -bail -batch -no-init \
+    -cmd "SET VARIABLE out_dir = '$OUT_DIR'; SET VARIABLE master_dir = '$MASTER_DIR';" < "$SQL_DIR/check.sql"
   local set kind size
   for set in "${LINK_SETS[@]}"; do
     read -r kind size <<< "$set"

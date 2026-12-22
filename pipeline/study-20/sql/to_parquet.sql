@@ -46,7 +46,9 @@ COPY (
 COPY (
   SELECT facility_idx::USMALLINT AS facility_idx, facility_idx::USMALLINT AS site_idx, facility_id, facility_name,
          lg_code5, address, lat::DOUBLE AS lat, lon::DOUBLE AS lon,
-         bed_total::USMALLINT AS bed_total, as_of_date::DATE AS as_of_date
+         bed_total::USMALLINT AS bed_total, as_of_date::DATE AS as_of_date,
+         -- 対応する傷病の一覧。どれにも対応しない病院は、空の一覧にする
+         CASE WHEN coalesce(conditions, '') = '' THEN []::VARCHAR[] ELSE string_split(conditions, ' ') END AS conditions
   FROM read_csv(getvariable('raw_dir') || '/facilities_medical.csv', header = true, all_varchar = true)
   ORDER BY 1
 ) TO (getvariable('out_dir') || '/facilities_medical.parquet') (FORMAT parquet, COMPRESSION zstd);
@@ -75,23 +77,68 @@ COPY (FROM nearest_of('fire', '500m')) TO (getvariable('out_dir') || '/nearest_f
 COPY (FROM nearest_of('medical', '1km')) TO (getvariable('out_dir') || '/nearest_medical_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM nearest_of('medical', '500m')) TO (getvariable('out_dir') || '/nearest_medical_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
 
+-- 傷病ごとの最寄りの病院。その傷病に対応する病院のうち、順位がいちばん小さい（いちばん近い）ものを取る
+CREATE MACRO nearest_for(condition, size) AS TABLE
+  SELECT l.mesh_code, arg_min(f.site_idx, l."rank") AS site_idx,
+         arg_min(l.time_sec, l."rank") AS time_sec, arg_min(l.distance_km, l."rank") AS distance_km
+  FROM read_parquet(getvariable('out_dir') || '/links_medical_' || size || '.parquet') l
+  JOIN read_parquet(getvariable('out_dir') || '/facilities_medical.parquet') f USING (facility_idx)
+  WHERE list_contains(f.conditions, condition)
+  GROUP BY 1
+  ORDER BY 1;
+
+COPY (FROM nearest_for('severe', '1km')) TO (getvariable('out_dir') || '/nearest_medical_severe_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('severe', '500m')) TO (getvariable('out_dir') || '/nearest_medical_severe_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('stroke', '1km')) TO (getvariable('out_dir') || '/nearest_medical_stroke_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('stroke', '500m')) TO (getvariable('out_dir') || '/nearest_medical_stroke_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('myocardial_infarction', '1km')) TO (getvariable('out_dir') || '/nearest_medical_myocardial_infarction_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('myocardial_infarction', '500m')) TO (getvariable('out_dir') || '/nearest_medical_myocardial_infarction_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('aortic_dissection', '1km')) TO (getvariable('out_dir') || '/nearest_medical_aortic_dissection_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('aortic_dissection', '500m')) TO (getvariable('out_dir') || '/nearest_medical_aortic_dissection_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('perinatal', '1km')) TO (getvariable('out_dir') || '/nearest_medical_perinatal_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('perinatal', '500m')) TO (getvariable('out_dir') || '/nearest_medical_perinatal_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('child', '1km')) TO (getvariable('out_dir') || '/nearest_medical_child_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
+COPY (FROM nearest_for('child', '500m')) TO (getvariable('out_dir') || '/nearest_medical_child_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
+
 CREATE MACRO mesh_csv(size) AS TABLE
   SELECT mesh_code::UINTEGER AS mesh_code, lon::DOUBLE AS lon, lat::DOUBLE AS lat, lg_code5,
          pref_count::UTINYINT AS pref_count
   FROM read_csv(getvariable('raw_dir') || '/mesh_' || size || '.csv', header = true, all_varchar = true)
   ORDER BY 1;
 
+-- 年齢の区分ごとの搬送率（全国、1年）を、5 歳階級の率に直す。区分をまたぐ階級は、全国の各歳別の人口で重み付けする（README.md の「マスタ」）
+CREATE TABLE class_rate AS
+  SELECT lower(m.age_class) AS age_class,
+         sum(m.population_thousand * r.transported / (r.population_thousand * 1000.0)) / sum(m.population_thousand) AS rate
+  FROM read_csv(getvariable('master_dir') || '/age_class_map.csv', header = true) m
+  JOIN read_csv(getvariable('master_dir') || '/ems_transport_rate.csv', header = true) r USING (age_group)
+  GROUP BY 1;
+
+CREATE MACRO demand_csv(size) AS TABLE
+  SELECT mesh_code::UINTEGER AS mesh_code, "year"::USMALLINT AS "year", sum(value::DOUBLE * rate)::FLOAT AS demand
+  FROM (UNPIVOT (FROM read_csv(getvariable('raw_dir') || '/mesh_pop_' || size || '.csv', header = true, all_varchar = true))
+        ON COLUMNS('^pt[0-9][0-9]$') INTO NAME age_class VALUE value)
+  JOIN class_rate USING (age_class)
+  WHERE NOT masked::BOOLEAN
+  GROUP BY 1, 2;
+
+-- demand は、1年の推計搬送人員である。秘匿の印のある行と、年齢の区分のない 2020 年は、値なしにする
 CREATE MACRO mesh_pop_csv(size) AS TABLE
-  SELECT mesh_code::UINTEGER AS mesh_code, "year"::USMALLINT AS "year",
+  SELECT p.mesh_code::UINTEGER AS mesh_code, p."year"::USMALLINT AS "year",
          ptn::FLOAT AS ptn, pt00::FLOAT AS pt00, pta::FLOAT AS pta, ptb::FLOAT AS ptb,
-         ptc::FLOAT AS ptc, ptd::FLOAT AS ptd, masked::BOOLEAN AS masked
-  FROM read_csv(getvariable('raw_dir') || '/mesh_pop_' || size || '.csv', header = true, all_varchar = true)
+         ptc::FLOAT AS ptc, ptd::FLOAT AS ptd, masked::BOOLEAN AS masked, d.demand
+  FROM read_csv(getvariable('raw_dir') || '/mesh_pop_' || size || '.csv', header = true, all_varchar = true) p
+  LEFT JOIN demand_csv(size) d ON d.mesh_code = p.mesh_code::UINTEGER AND d."year" = p."year"::USMALLINT
   ORDER BY 1, 2;
 
 COPY (FROM mesh_csv('1km')) TO (getvariable('out_dir') || '/mesh_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM mesh_csv('500m')) TO (getvariable('out_dir') || '/mesh_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM mesh_pop_csv('1km')) TO (getvariable('out_dir') || '/mesh_pop_1km.parquet') (FORMAT parquet, COMPRESSION zstd);
 COPY (FROM mesh_pop_csv('500m')) TO (getvariable('out_dir') || '/mesh_pop_500m.parquet') (FORMAT parquet, COMPRESSION zstd);
+
+-- 市町村と二次医療圏の対応表。ページは、これと市町村の形（ベースデータ）から、圏域の境界を作る
+COPY (FROM read_csv(getvariable('master_dir') || '/secondary_medical_area.csv', header = true, all_varchar = true) ORDER BY lg_code5)
+  TO (getvariable('out_dir') || '/secondary_medical_area.csv') (FORMAT csv, HEADER);
 
 -- 何が入っているかを、ページが読める形で残す。links は、メッシュの大きさと施設の種類の組ごとに、あるものだけを書く。
 -- direction は、時間を計算した向きである（消防は施設からメッシュへ、病院はメッシュから施設へ）
@@ -101,6 +148,10 @@ CREATE MACRO link_entry(kind, size, direction) AS {
   nearest_file: 'nearest_' || kind || '_' || size || '.parquet',
   road_network: 'OpenStreetMap', direction: direction,
   "rows": (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/links_' || kind || '_' || size || '.parquet'))
+};
+
+CREATE MACRO condition_entry(name, size) AS {
+  condition: name, mesh_size: size, nearest_file: 'nearest_medical_' || name || '_' || size || '.parquet'
 };
 
 COPY (
@@ -113,6 +164,21 @@ COPY (
       link_entry('medical', '1km', 'mesh_to_facility'),
       link_entry('medical', '500m', 'mesh_to_facility')
     ] AS links,
+    [
+      condition_entry('severe', '1km'),
+      condition_entry('severe', '500m'),
+      condition_entry('stroke', '1km'),
+      condition_entry('stroke', '500m'),
+      condition_entry('myocardial_infarction', '1km'),
+      condition_entry('myocardial_infarction', '500m'),
+      condition_entry('aortic_dissection', '1km'),
+      condition_entry('aortic_dissection', '500m'),
+      condition_entry('perinatal', '1km'),
+      condition_entry('perinatal', '500m'),
+      condition_entry('child', '1km'),
+      condition_entry('child', '500m')
+    ] AS conditions,
+    'secondary_medical_area.csv' AS medical_area_file,
     [
       {facility_kind: 'fire', file: 'facilities_fire.parquet', site_file: 'sites_fire.parquet',
        "rows": (SELECT count(*) FROM read_parquet(getvariable('out_dir') || '/facilities_fire.parquet')),
