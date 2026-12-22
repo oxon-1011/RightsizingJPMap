@@ -4,11 +4,11 @@
 import type { Classification } from "../classify/classify";
 import { hex } from "../classify/color";
 import { classificationOf } from "../classify/scales";
-import { TIME_MODES, type TimeMode } from "./data";
+import { CONDITION_SHORT_LABELS, type ConditionChoice, TIME_MODES, type TimeMode } from "./data";
 import type { MeshTable } from "./mesh-table";
 
 /** 変数。はじめの3つは時間で、名前は画面で見る時間（data.ts の TimeMode）と同じである */
-export const VAR_KEYS = [...TIME_MODES, "pop", "change", "aging"] as const;
+export const VAR_KEYS = [...TIME_MODES, "pop", "change", "aging", "demand"] as const;
 export type VarKey = (typeof VAR_KEYS)[number];
 
 export const isTimeVar = (key: VarKey): key is TimeMode => TIME_MODES.some((mode) => mode === key);
@@ -59,6 +59,15 @@ const TIME_CLASSIFICATION: Classification = {
 const TOTAL_CLASSIFICATION: Classification = {
   breaks: [30, 35, 40, 50, 60],
   colors: TIME_CLASSIFICATION.colors,
+};
+
+/**
+ * 推計搬送人員の階級。1km メッシュの分布（2025 年の中央値が約 7 人、95% 点が約 113 人、最大が約 420 人）から決めた。
+ * 配色は、DADS の Magenta の 100、300、500、700、1000、1200 を、少ない順に使う。
+ */
+const DEMAND_CLASSIFICATION: Classification = {
+  breaks: [1, 5, 20, 50, 100],
+  colors: ["#ffd0ff", "#ff8eff", "#f137f1", "#c000c0", "#6c006c", "#3b003b"].map(hex),
 };
 
 /**
@@ -136,7 +145,28 @@ export const VARS: Readonly<Record<VarKey, VarDef>> = {
     overflow: { lo: false, hi: false },
     classification: inPercent(classificationOf("aging_rate", "mesh")),
   },
+  demand: {
+    key: "demand",
+    label: "推計搬送人員",
+    shortLabel: "推計搬送人員",
+    unit: "人/年",
+    // 1 桁を 6 ビンに分ける。左端は 0.1 人未満（0 人を含む）、右端は 1,000 人以上のビン
+    lo: -1 - 1 / 6,
+    hi: 3 + 1 / 6,
+    bins: 26,
+    log: true,
+    // 幅の狭い段に置くので、1,000 の目盛りは 100 と重なる。目盛りは 100 までにする
+    ticks: [0.1, 1, 10, 100],
+    overflow: { lo: true, hi: true },
+    classification: DEMAND_CLASSIFICATION,
+  },
 };
+
+/** 変数の名前に、選んだ傷病を添える。傷病が効くのは、病院までの時間を含む変数だけである */
+export const varLabel = (key: VarKey, condition: ConditionChoice): string =>
+  condition !== "any" && (key === "total" || key === "medical")
+    ? `${VARS[key].label}（${CONDITION_SHORT_LABELS[condition]}）`
+    : VARS[key].label;
 
 /** メッシュの表から、変数の列を取り出す */
 export const columnOf = (table: MeshTable, key: VarKey): Float32Array => {
@@ -153,6 +183,8 @@ export const columnOf = (table: MeshTable, key: VarKey): Float32Array => {
       return table.changePct;
     case "aging":
       return table.agingPct;
+    case "demand":
+      return table.demand;
   }
 };
 
@@ -218,7 +250,7 @@ export const formatShare = (ratio: number): string =>
 /** 変数の値を、単位を付けずに書く。値なしは「—」 */
 export const formatValue = (def: VarDef, value: number): string => {
   if (Number.isNaN(value)) return "—";
-  if (def.key === "pop") {
+  if (def.key === "pop" || def.key === "demand") {
     if (value >= 10000) return `${(value / 10000).toFixed(1).replace(/\.0$/, "")}万`;
     // 10 人未満は、ビンの境界（1.5、2.2 など）を見分けられるよう、小数 1 桁まで書く
     return value < 10 ? String(Number(value.toFixed(1))) : PEOPLE.format(Math.round(value));
@@ -261,6 +293,7 @@ export const AXIS_TICKS: Readonly<Record<VarKey, readonly AxisTick[]>> = {
   pop: axisTicks(VARS.pop),
   change: axisTicks(VARS.change),
   aging: axisTicks(VARS.aging),
+  demand: axisTicks(VARS.demand),
 };
 
 export const isVarKey = (value: string): value is VarKey => VAR_KEYS.some((key) => key === value);

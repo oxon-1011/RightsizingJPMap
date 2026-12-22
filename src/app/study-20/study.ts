@@ -5,7 +5,7 @@
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { hex } from "../../core/classify/color";
-import { DATA_FILES } from "../../core/data/schema";
+import { adminGeomFile, DATA_FILES } from "../../core/data/schema";
 import { buildMeshGeometry, type MeshGeometry } from "../../core/mesh/geometry";
 import {
   halfMeshCodeToBounds,
@@ -22,6 +22,7 @@ import {
   meshDataOf,
 } from "../../core/study-20/crossfilter";
 import {
+  CONDITIONS,
   FACILITY_KINDS,
   type FacilityKind,
   kindsOf,
@@ -34,10 +35,16 @@ import {
 } from "../../core/study-20/data";
 import { ACCENT_HEX, FACILITY_MARK_URLS } from "../../core/study-20/marks";
 import {
+  areaShapesFromRows,
+  type MedicalAreas,
+  medicalAreasOf,
+} from "../../core/study-20/medical-area";
+import {
   type FacilitiesByKind,
   type Facility,
   type FacilityRef,
   facilitiesFromRows,
+  isCandidate,
   type MeshBase,
   meshBaseFromColumns,
   meshTableOf,
@@ -47,6 +54,7 @@ import {
   createTableSql,
   emptyNearestSql,
   FACILITIES_SQL,
+  medicalAreasSql,
   meshTableSql,
   type StudyTable,
 } from "../../core/study-20/sql";
@@ -71,10 +79,12 @@ import {
 } from "../../io/map";
 import { fetchJson, queryColumns } from "../../io/study-data";
 import {
+  addMedicalAreas,
   type FacilityPoint,
   facilityKindOfLayer,
   keepExtentOnResize,
   lockNorthUp,
+  setMedicalAreasVisible,
   setStudyLayers,
   watchBoxSelect,
   watchFacilityClick,
@@ -97,7 +107,9 @@ export type StudyStoreState = {
   /** 読み込んだメッシュの表のもと。loaded は、それを作ったときの年とメッシュの大きさ */
   readonly base: MeshBase | null;
   readonly loaded: { readonly year: number; readonly meshSize: MeshSize } | null;
-  /** メッシュの表（総所要時間の列を足したもの）と、列ごとのビン。base から導く */
+  /** 二次医療圏の境界を読めなかったときの理由。境界がなくても、ほかの表示は使える */
+  readonly medicalAreasError: string | null;
+  /** メッシュの表（総所要時間の列を足したもの）と、列ごとのビン。base と、選んだ傷病から導く */
   readonly data: MeshData | null;
   /** 設定を変えて、メッシュの表を作り直している間は true */
   readonly busy: boolean;
@@ -130,7 +142,7 @@ const describe = (error: { readonly kind: string; readonly message?: string }): 
 const sameOptions = (a: Settings, b: Settings): boolean =>
   a.scatterX === b.scatterX &&
   a.scatterY === b.scatterY &&
-  a.weightByPop === b.weightByPop &&
+  a.weight === b.weight &&
   a.timeMode === b.timeMode &&
   a.thresholdMin === b.thresholdMin;
 
@@ -156,6 +168,7 @@ export const createStudy = (): Study => {
     facilitiesByKind: NO_FACILITIES,
     base: null,
     loaded: null,
+    medicalAreasError: null,
     data: null,
     busy: false,
     result: null,
@@ -167,6 +180,9 @@ export const createStudy = (): Study => {
   let map: MapHandle | null = null;
   let mapGeneration = 0;
   let unwatchMap: readonly (() => void)[] = [];
+  /** 二次医療圏の境界と、それをいまの地図に足したか */
+  let medicalAreas: MedicalAreas | null = null;
+  let medicalAreasAdded = false;
   /** DuckDB に登録したファイルと、いま表にしているメッシュの大きさ */
   const registered = new Set<string>();
   let tables: { meshSize: MeshSize } | null = null;
@@ -248,6 +264,11 @@ export const createStudy = (): Study => {
         kind,
         points: pointsOf(kind, facilitiesByKind[kind]),
         selected: state.clauses.facilities[kind] ?? [],
+        hidden: new Set(
+          facilitiesByKind[kind]
+            .filter((f) => !isCandidate(f, state.settings.condition))
+            .map((f) => f.idx),
+        ),
         hovered: hovered?.kind === kind ? hovered.idx : null,
         icons: FACILITY_MARK_URLS[kind],
       })),
@@ -260,7 +281,7 @@ export const createStudy = (): Study => {
   /**
    * ストアを書き換える。メッシュの表を導き、状態をその表に合わせ
    * （値のない時間があれば、その時間に頼る条件と塗りを外す）、集計のもとが変わっていれば、集計をやり直す。
-   * そのあと地図を描き直す。見る時間の切り替えは、読み込み済みの列を使うだけで、ここで済む。
+   * そのあと地図を描き直す。見る時間と傷病の切り替えは、読み込み済みの列を使うだけで、ここで済む。
    */
   const commit = (
     patch: Partial<
@@ -272,8 +293,10 @@ export const createStudy = (): Study => {
     const data =
       merged.base === null
         ? null
-        : prev.data === null || merged.base !== prev.base
-          ? meshDataOf(meshTableOf(merged.base))
+        : prev.data === null ||
+            merged.base !== prev.base ||
+            merged.state.settings.condition !== prev.state.settings.condition
+          ? meshDataOf(meshTableOf(merged.base, merged.state.settings.condition))
           : prev.data;
     const next = {
       ...merged,
@@ -293,7 +316,7 @@ export const createStudy = (): Study => {
           ? crossfilter(next.data, clauses, {
               scatterX: settings.scatterX,
               scatterY: settings.scatterY,
-              weightByPop: settings.weightByPop,
+              weight: settings.weight,
               thresholdVar: settings.timeMode,
               thresholdMin: settings.thresholdMin,
               facilityCounts: {
@@ -307,9 +330,13 @@ export const createStudy = (): Study => {
   };
 
   /** ファイルを取得して DuckDB に登録する。登録済みなら何もしない */
-  const register = async (db: DuckDb, file: string): Promise<Result<void, string>> => {
+  const register = async (
+    db: DuckDb,
+    file: string,
+    url = study20DataUrl(appBaseUrl(), file),
+  ): Promise<Result<void, string>> => {
     if (registered.has(file)) return ok(undefined);
-    const bytes = await fetchBytes(study20DataUrl(appBaseUrl(), file));
+    const bytes = await fetchBytes(url);
     if (!bytes.ok) return err(`${file} を読めなかった（${describe(bytes.error)}）`);
     const added = await registerFile(db, file, bytes.value);
     if (!added.ok) return err(`${file} を登録できなかった（${describe(added.error)}）`);
@@ -358,6 +385,13 @@ export const createStudy = (): Study => {
       if (link === undefined) empties.push(emptyNearestSql(kind));
       else sources.push([`nearest_${kind}`, link.nearestFile]);
     }
+    for (const condition of CONDITIONS) {
+      const entry = manifest.conditions.find(
+        (c) => c.meshSize === meshSize && c.condition === condition,
+      );
+      if (entry === undefined) empties.push(emptyNearestSql(`medical_${condition}`));
+      else sources.push([`nearest_medical_${condition}`, entry.nearestFile]);
+    }
     const fetched = await Promise.all(sources.map(([, file]) => register(db, file)));
     const failed = fetched.find((r) => !r.ok);
     if (failed !== undefined && !failed.ok) return failed;
@@ -371,6 +405,29 @@ export const createStudy = (): Study => {
     const medical = await readFacilities(db, "medical");
     if (!medical.ok) return medical;
     return ok({ fire: fire.value, medical: medical.value });
+  };
+
+  /** 市町村の形（ベースデータ）と、二次医療圏の対応表を読み、圏域の境界を作る */
+  const loadMedicalAreas = async (
+    db: DuckDb,
+    { medicalAreaFile }: Study20Manifest,
+  ): Promise<Result<MedicalAreas, string>> => {
+    const geometryFile = "admin_geom.parquet";
+    const fetched = await Promise.all([
+      register(db, medicalAreaFile),
+      register(db, geometryFile, baseDataUrl(adminGeomFile(String(STUDY20_REGION.prefCode)))),
+    ]);
+    const failed = fetched.find((r) => !r.ok);
+    if (failed !== undefined && !failed.ok) return failed;
+    const table = await query(db, medicalAreasSql(geometryFile, medicalAreaFile));
+    if (!table.ok) return err(describe(table.error));
+    const { columns, numRows } = table.value;
+    const shapes = areaShapesFromRows(
+      Array.from({ length: numRows }, (_, i) =>
+        Object.fromEntries(columns.map((column) => [column.name, column.values[i] ?? null])),
+      ),
+    );
+    return shapes.ok ? ok(medicalAreasOf(shapes.value)) : shapes;
   };
 
   /** いまの設定で、メッシュの表を読み直す */
@@ -430,6 +487,14 @@ export const createStudy = (): Study => {
     duck = started.value;
     store.setState({ manifest: manifest.value });
     await rebuild();
+    // 境界は、メッシュと施設を出したあとに読む。はじめの表示を待たせないためである
+    const areas = await loadMedicalAreas(started.value, manifest.value);
+    if (!areas.ok) {
+      store.setState({ medicalAreasError: areas.error });
+      return;
+    }
+    medicalAreas = areas.value;
+    showMedicalAreas();
   };
 
   const update = (change: (state: StudyState) => StudyState): void => {
@@ -438,9 +503,11 @@ export const createStudy = (): Study => {
     if (next === prev) return;
     const a = prev.settings;
     const b = next.settings;
-    // 見る時間を変えると、地図に出す施設の種類が変わるので、ポインタを置いていた施設を忘れる
-    if (a.timeMode !== b.timeMode) hover.setState({ facility: null });
+    // 見る時間か傷病を変えると、地図に出す施設が変わるので、ポインタを置いていた施設を忘れる
+    if (a.timeMode !== b.timeMode || a.condition !== b.condition)
+      hover.setState({ facility: null });
     commit({ state: next });
+    if (a.showMedicalAreas !== b.showMedicalAreas) showMedicalAreas();
     if (a.year !== b.year || a.meshSize !== b.meshSize) void rebuild();
   };
 
@@ -470,12 +537,28 @@ export const createStudy = (): Study => {
     if (!sameFacility(next.facility, prev.facility)) draw();
   });
 
+  /** 読み込んだ境界を地図に足し、設定に合わせて出すか隠す。境界と地図は、どちらが先にできるか決まっていない */
+  const showMedicalAreas = (): void => {
+    if (map === null || medicalAreas === null) return;
+    if (!medicalAreasAdded) {
+      const added = addMedicalAreas(map, medicalAreas);
+      if (!added.ok) {
+        fail(`二次医療圏の境界を描けなかった（${describe(added.error)}）`);
+        return;
+      }
+      medicalAreasAdded = true;
+    }
+    const shown = setMedicalAreasVisible(map, store.getState().state.settings.showMedicalAreas);
+    if (!shown.ok) fail(`二次医療圏の境界を切り替えられなかった（${describe(shown.error)}）`);
+  };
+
   const detachMap = (): void => {
     mapGeneration++;
     for (const unwatch of unwatchMap) unwatch();
     unwatchMap = [];
     if (map !== null) stopMap(map);
     map = null;
+    medicalAreasAdded = false;
   };
 
   const attachMap = async (container: HTMLElement): Promise<void> => {
@@ -509,6 +592,7 @@ export const createStudy = (): Study => {
       ),
     ];
     draw();
+    showMedicalAreas();
   };
 
   return {

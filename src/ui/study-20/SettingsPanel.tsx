@@ -2,9 +2,12 @@
 
 import type { ReactNode } from "react";
 import { study, useStudyStore } from "../../app/study-20/instance";
-import { NO_CLAUSES } from "../../core/study-20/crossfilter";
+import { isWeight, NO_CLAUSES, WEIGHTS } from "../../core/study-20/crossfilter";
 import {
+  CONDITION_CHOICES,
+  CONDITION_LABELS,
   FACILITY_KIND_NOUNS,
+  isConditionChoice,
   kindsOf,
   MESH_SIZES,
   STUDY20_REGION,
@@ -23,12 +26,22 @@ import {
   withSettings,
 } from "../../core/study-20/state";
 import { Button } from "../dads/Button";
+import { Checkbox } from "../dads/Checkbox";
 import { Radio } from "../dads/Radio";
 import { Select } from "../dads/Select";
+import { candidateCount, WEIGHT_LABELS } from "./view";
 
 const set = (patch: Partial<Settings>): void => study.update((s) => withSettings(s, patch));
 
 type FieldProps = { readonly label: string; readonly children: ReactNode };
+
+/** 見出しと入力を1行に並べる欄。列の高さを節約するために、短い入力で使う */
+const InlineField = ({ label, children }: FieldProps) => (
+  <div className="flex items-center justify-between gap-2">
+    <p className="shrink-0 text-dns-14B-130 text-solid-gray-800">{label}</p>
+    {children}
+  </div>
+);
 
 const Field = ({ label, children }: FieldProps) => (
   <div className="flex flex-col gap-1">
@@ -46,24 +59,29 @@ export const SettingsPanel = () => {
   const data = useStudyStore((s) => s.data);
   const manifest = useStudyStore((s) => s.manifest);
   const busy = useStudyStore((s) => s.busy);
+  const medicalAreasError = useStudyStore((s) => s.medicalAreasError);
   const { settings } = state;
   const items = clauseItems(state, facilities);
   const noTime = data !== null && !data.hasTime[settings.timeMode];
 
   return (
-    <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto bg-white p-4">
+    <aside className="flex min-h-0 flex-col gap-2.5 overflow-y-auto bg-white p-4">
       <header className="flex flex-col gap-1">
         <h1 className="text-std-20B-150 text-solid-gray-900">到達時間と人口の検討</h1>
         <p className="text-dns-14N-130 text-solid-gray-600">
           {STUDY20_REGION.name}。
           {kindsOf(settings.timeMode)
-            .map((kind) => `${FACILITY_KIND_NOUNS[kind]} ${facilities[kind].length} か所`)
+            .map(
+              (kind) =>
+                `${FACILITY_KIND_NOUNS[kind]} ${candidateCount(facilities[kind], settings.condition)} か所`,
+            )
             .join("、")}
         </p>
       </header>
 
-      <Field label="推計人口の年">
+      <div className="flex flex-col gap-1">
         <div className="flex items-baseline gap-2">
+          <p className="mr-auto text-dns-14B-130 text-solid-gray-800">推計人口の年</p>
           <p className="text-std-28B-150 text-solid-gray-900 tabular-nums">{settings.year}</p>
           <p className="text-dns-14N-130 text-solid-gray-600">{busy ? "読み込み中" : "年"}</p>
         </div>
@@ -81,9 +99,9 @@ export const SettingsPanel = () => {
           <span>{FIRST_YEAR}</span>
           <span>{LAST_YEAR}</span>
         </div>
-      </Field>
+      </div>
 
-      <Field label="メッシュの大きさ">
+      <InlineField label="メッシュ">
         <div className="flex gap-4">
           {MESH_SIZES.map((size) => (
             <Radio
@@ -96,7 +114,7 @@ export const SettingsPanel = () => {
             </Radio>
           ))}
         </div>
-      </Field>
+      </InlineField>
 
       <Field label="見る時間">
         <div className="flex flex-wrap gap-x-4 gap-y-1">
@@ -118,7 +136,29 @@ export const SettingsPanel = () => {
         )}
       </Field>
 
-      <Field label="時間のしきい値">
+      {/* 傷病は、病院までの時間にだけ効く */}
+      {kindsOf(settings.timeMode).includes("medical") && (
+        <Field label="対応する病院を選ぶ傷病">
+          <Select
+            blockSize="sm"
+            className="w-full"
+            aria-label="対応する病院を選ぶ傷病"
+            value={settings.condition}
+            onChange={(e) => {
+              const condition = e.currentTarget.value;
+              if (isConditionChoice(condition)) set({ condition });
+            }}
+          >
+            {CONDITION_CHOICES.map((choice) => (
+              <option key={choice} value={choice}>
+                {CONDITION_LABELS[choice]}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+
+      <InlineField label="時間のしきい値">
         <Select
           blockSize="sm"
           className="w-full"
@@ -132,26 +172,40 @@ export const SettingsPanel = () => {
             </option>
           ))}
         </Select>
-      </Field>
+      </InlineField>
 
-      <Field label="グラフで数えるもの">
-        <div className="flex gap-4">
-          <Radio
-            name="weight"
-            checked={settings.weightByPop}
-            onChange={() => set({ weightByPop: true })}
-          >
-            人口
-          </Radio>
-          <Radio
-            name="weight"
-            checked={!settings.weightByPop}
-            onChange={() => set({ weightByPop: false })}
-          >
-            メッシュの数
-          </Radio>
-        </div>
-      </Field>
+      <InlineField label="数えるもの">
+        <Select
+          blockSize="sm"
+          className="w-full"
+          aria-label="グラフで数えるもの"
+          value={settings.weight}
+          onChange={(e) => {
+            const weight = e.currentTarget.value;
+            if (isWeight(weight)) set({ weight });
+          }}
+        >
+          {WEIGHTS.map((weight) => (
+            <option key={weight} value={weight}>
+              {WEIGHT_LABELS[weight]}
+            </option>
+          ))}
+        </Select>
+      </InlineField>
+
+      <div className="flex flex-col gap-1">
+        <Checkbox
+          checked={settings.showMedicalAreas}
+          onChange={(e) => set({ showMedicalAreas: e.currentTarget.checked })}
+        >
+          二次医療圏の境界
+        </Checkbox>
+        {medicalAreasError !== null && (
+          <p className="text-dns-14N-130 text-solid-gray-600">
+            境界を読めなかった（{medicalAreasError}）
+          </p>
+        )}
+      </div>
 
       <Field label="いまの条件">
         {items.length === 0 ? (

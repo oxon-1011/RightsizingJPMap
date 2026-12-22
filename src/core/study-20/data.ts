@@ -5,7 +5,7 @@
 import { err, ok, type Result } from "../result";
 
 /** 検討ページのデータの版。GitHub Release の名前は study-20-<版> */
-export const STUDY20_DATA_VERSION = "v3";
+export const STUDY20_DATA_VERSION = "v4";
 
 /** データの置き場の、アプリの base からの相対パス。末尾は / */
 export const STUDY20_DATA_DIR = `data/study-20/${STUDY20_DATA_VERSION}/`;
@@ -62,6 +62,44 @@ const KINDS_OF: Readonly<Record<TimeMode, readonly FacilityKind[]>> = {
 /** その時間に関わる施設の種類。地図には、この種類の施設の印を出す */
 export const kindsOf = (mode: TimeMode): readonly FacilityKind[] => KINDS_OF[mode];
 
+/**
+ * 傷病。救急車で運ぶ人の状態で、その傷病に対応する病院だけに最寄りを絞るために使う。
+ * 病院が対応するかどうかは、長野県「機能別医療機関の一覧」（令和7年10月1日現在）による。
+ */
+export const CONDITIONS = [
+  "severe",
+  "stroke",
+  "myocardial_infarction",
+  "aortic_dissection",
+  "perinatal",
+  "child",
+] as const;
+export type Condition = (typeof CONDITIONS)[number];
+
+/** 画面で選ぶ傷病。any は指定なしで、すべての病院を候補にする */
+export const CONDITION_CHOICES = ["any", ...CONDITIONS] as const;
+export type ConditionChoice = (typeof CONDITION_CHOICES)[number];
+
+export const CONDITION_LABELS: Readonly<Record<ConditionChoice, string>> = {
+  any: "指定なし（すべての病院）",
+  severe: "重篤",
+  stroke: "脳卒中疑い",
+  myocardial_infarction: "心筋梗塞疑い",
+  aortic_dissection: "大動脈解離疑い",
+  perinatal: "重症度・緊急度が高い妊産婦",
+  child: "重症度・緊急度が高い小児",
+};
+
+/** 見出しに添える、傷病の短い名前 */
+export const CONDITION_SHORT_LABELS: Readonly<Record<Condition, string>> = {
+  severe: "重篤",
+  stroke: "脳卒中疑い",
+  myocardial_infarction: "心筋梗塞疑い",
+  aortic_dissection: "大動脈解離疑い",
+  perinatal: "妊産婦",
+  child: "小児",
+};
+
 /** 目録。何のファイルがあるかを、ページはここから知る */
 export type Study20Manifest = {
   readonly exportedAt: string;
@@ -83,6 +121,14 @@ export type Study20Manifest = {
     readonly nearestFile: string;
     readonly roadNetwork: string;
   }[];
+  /** 傷病とメッシュの大きさの組ごとの、その傷病に対応する病院だけでの最寄りの表 */
+  readonly conditions: readonly {
+    readonly condition: Condition;
+    readonly meshSize: MeshSize;
+    readonly nearestFile: string;
+  }[];
+  /** 市町村と二次医療圏の対応表（CSV） */
+  readonly medicalAreaFile: string;
 };
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -93,18 +139,40 @@ const isMeshSize = (value: unknown): value is MeshSize => MESH_SIZES.some((size)
 export const isFacilityKind = (value: unknown): value is FacilityKind =>
   FACILITY_KINDS.some((kind) => kind === value);
 
+export const isCondition = (value: unknown): value is Condition =>
+  CONDITIONS.some((condition) => condition === value);
+
+export const isConditionChoice = (value: unknown): value is ConditionChoice =>
+  CONDITION_CHOICES.some((choice) => choice === value);
+
 /** データのファイルの名前。置き場の直下のファイルだけを受け付ける */
 const isFileName = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z0-9_]+\.parquet$/.test(value);
 
+const isCsvFileName = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-z0-9_]+\.csv$/.test(value);
+
 /** JSON として読んだ目録を検査して、型を付ける。形が違えば、どこが違うかを返す */
 export const parseStudy20Manifest = (value: unknown): Result<Study20Manifest, string> => {
   if (!isRecord(value)) return err("manifest がオブジェクトでない");
-  const { exported_at: exportedAt, meshes, facilities, links } = value;
+  const {
+    exported_at: exportedAt,
+    meshes,
+    facilities,
+    links,
+    conditions,
+    medical_area_file: medicalAreaFile,
+  } = value;
   if (typeof exportedAt !== "string") return err("exported_at が文字列でない");
-  if (!Array.isArray(meshes) || !Array.isArray(facilities) || !Array.isArray(links)) {
-    return err("meshes、facilities、links のどれかが配列でない");
+  if (
+    !Array.isArray(meshes) ||
+    !Array.isArray(facilities) ||
+    !Array.isArray(links) ||
+    !Array.isArray(conditions)
+  ) {
+    return err("meshes、facilities、links、conditions のどれかが配列でない");
   }
+  if (!isCsvFileName(medicalAreaFile)) return err("medical_area_file が違う");
   const outMeshes: Study20Manifest["meshes"][number][] = [];
   for (const m of meshes) {
     if (!isRecord(m)) return err("meshes の要素がオブジェクトでない");
@@ -141,7 +209,23 @@ export const parseStudy20Manifest = (value: unknown): Result<Study20Manifest, st
     }
     outLinks.push({ meshSize, facilityKind, nearestFile, roadNetwork });
   }
-  return ok({ exportedAt, meshes: outMeshes, facilities: outFacilities, links: outLinks });
+  const outConditions: Study20Manifest["conditions"][number][] = [];
+  for (const c of conditions) {
+    if (!isRecord(c)) return err("conditions の要素がオブジェクトでない");
+    const { condition, mesh_size: meshSize, nearest_file: nearestFile } = c;
+    if (!isCondition(condition) || !isMeshSize(meshSize) || !isFileName(nearestFile)) {
+      return err("conditions の condition、mesh_size、nearest_file のどれかが違う");
+    }
+    outConditions.push({ condition, meshSize, nearestFile });
+  }
+  return ok({
+    exportedAt,
+    meshes: outMeshes,
+    facilities: outFacilities,
+    links: outLinks,
+    conditions: outConditions,
+    medicalAreaFile,
+  });
 };
 
 /** メッシュの大きさと施設の種類の組に、リンクテーブルがあるか。なければ、その組では時間を出せない */

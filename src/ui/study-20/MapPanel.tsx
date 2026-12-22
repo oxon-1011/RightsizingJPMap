@@ -1,7 +1,12 @@
 // 中央の列。地図と、その上に重ねる凡例、矩形の選択の切り替え、ポインタの下のメッシュと施設のカードを置く。
 
 import { study, useStudyHover, useStudyStore } from "../../app/study-20/instance";
-import { FACILITY_KIND_NOUNS, FACILITY_KINDS, kindsOf } from "../../core/study-20/data";
+import {
+  CONDITION_SHORT_LABELS,
+  FACILITY_KIND_NOUNS,
+  FACILITY_KINDS,
+  kindsOf,
+} from "../../core/study-20/data";
 import { FACILITY_MARK_URLS } from "../../core/study-20/marks";
 import { colorVarsOf, withSettings } from "../../core/study-20/state";
 import { isTimeVar, isVarKey, VARS } from "../../core/study-20/vars";
@@ -55,6 +60,9 @@ const MapLegend = () => {
           <li key={kind} className="flex items-center gap-1">
             <img className="size-4 shrink-0" src={FACILITY_MARK_URLS[kind].normal} alt="" />
             {FACILITY_KIND_NOUNS[kind]}
+            {kind === "medical" &&
+              settings.condition !== "any" &&
+              `（${CONDITION_SHORT_LABELS[settings.condition]}）`}
           </li>
         ))}
       </ul>
@@ -69,6 +77,7 @@ const HoverCards = () => {
   const data = useStudyStore((s) => s.data);
   const result = useStudyStore((s) => s.result);
   const facilitiesByKind = useStudyStore((s) => s.facilitiesByKind);
+  const condition = useStudyStore((s) => s.state.settings.condition);
   const selected = useStudyStore((s) => s.state.clauses.facilities);
   if (data === null || result === null) return null;
   // ポインタを置いている施設を出す。置いていなければ、種類ごとに、最後に選んだ施設を出したままにする
@@ -93,7 +102,7 @@ const HoverCards = () => {
         );
       })}
       {mesh >= 0 && mesh < data.table.length && (
-        <Card text={meshCard(data.table, mesh, facilitiesByKind)} />
+        <Card text={meshCard(data.table, mesh, facilitiesByKind, condition)} />
       )}
     </>
   );

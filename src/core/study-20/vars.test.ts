@@ -16,6 +16,7 @@ import {
   VAR_KEYS,
   VARS,
   valuePosition,
+  varLabel,
 } from "./vars";
 
 const keyArb = fc.constantFrom(...VAR_KEYS);
@@ -33,7 +34,7 @@ describe("VARS", () => {
   });
 
   it("時間の変数は、見る時間と同じ名前の3つである", () => {
-    expect(VAR_KEYS).toEqual(["total", "fire", "medical", "pop", "change", "aging"]);
+    expect(VAR_KEYS).toEqual(["total", "fire", "medical", "pop", "change", "aging", "demand"]);
     expect(VAR_KEYS.filter(isTimeVar)).toEqual(["total", "fire", "medical"]);
   });
 
@@ -57,6 +58,22 @@ describe("VARS", () => {
     });
     expect(binEdge(VARS.total, 0)).toBe(20);
     expect(binEdge(VARS.total, 35)).toBe(90);
+  });
+
+  it("推計搬送人員は対数の軸で、0 人のメッシュは左端のビンに入る", () => {
+    expect(VARS.demand).toMatchObject({ log: true, bins: 26, unit: "人/年" });
+    expect(toBin(VARS.demand, 0)).toBe(0);
+    expect(toBin(VARS.demand, 0.1)).toBe(1);
+    expect(toBin(VARS.demand, 1)).toBe(7);
+    expect(toBin(VARS.demand, 5000)).toBe(25);
+    expect(toBin(VARS.demand, Number.NaN)).toBe(-1);
+  });
+
+  it("傷病の名前は、病院までの時間を含む変数にだけ添える", () => {
+    expect(varLabel("medical", "stroke")).toBe("最寄りの病院までの時間（脳卒中疑い）");
+    expect(varLabel("total", "child")).toBe("総所要時間（小児）");
+    expect(varLabel("fire", "stroke")).toBe(VARS.fire.label);
+    expect(varLabel("total", "any")).toBe(VARS.total.label);
   });
 
   it("高齢化率と変化率の階級の区切りは、% の単位である", () => {

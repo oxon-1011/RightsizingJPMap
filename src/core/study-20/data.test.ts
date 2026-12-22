@@ -11,7 +11,14 @@ import {
   TIME_MODE_LABELS,
   TIME_MODES,
 } from "./data";
-import { BASE_YEAR, createTableSql, emptyNearestSql, meshTableSql, YEARS } from "./sql";
+import {
+  BASE_YEAR,
+  createTableSql,
+  emptyNearestSql,
+  medicalAreasSql,
+  meshTableSql,
+  YEARS,
+} from "./sql";
 import { VARS } from "./vars";
 
 const MANIFEST = {
@@ -46,6 +53,14 @@ const MANIFEST = {
     { mesh_size: "1km", mesh_file: "mesh_1km.parquet", pop_file: "mesh_pop_1km.parquet" },
     { mesh_size: "500m", mesh_file: "mesh_500m.parquet", pop_file: "mesh_pop_500m.parquet" },
   ],
+  conditions: [
+    {
+      condition: "stroke",
+      mesh_size: "1km",
+      nearest_file: "nearest_medical_stroke_1km.parquet",
+    },
+  ],
+  medical_area_file: "secondary_medical_area.csv",
 };
 
 describe("parseStudy20Manifest", () => {
@@ -72,6 +87,14 @@ describe("parseStudy20Manifest", () => {
       "facilities_medical.parquet",
     ]);
     expect(parsed.value.meshes.map((m) => m.meshSize)).toEqual(["1km", "500m"]);
+    expect(parsed.value.conditions).toEqual([
+      {
+        condition: "stroke",
+        meshSize: "1km",
+        nearestFile: "nearest_medical_stroke_1km.parquet",
+      },
+    ]);
+    expect(parsed.value.medicalAreaFile).toBe("secondary_medical_area.csv");
     // リンクテーブルのない組では、時間を出せない
     expect(hasLink(parsed.value, "1km", "medical")).toBe(true);
     expect(hasLink(parsed.value, "500m", "medical")).toBe(false);
@@ -91,6 +114,14 @@ describe("parseStudy20Manifest", () => {
       parseStudy20Manifest({
         ...MANIFEST,
         facilities: [{ facility_kind: "fire", site_file: "../secret.parquet" }],
+      }).ok,
+    ).toBe(false);
+    expect(parseStudy20Manifest({ ...MANIFEST, medical_area_file: "../areas.csv" }).ok).toBe(false);
+    // 知らない傷病は受け付けない
+    expect(
+      parseStudy20Manifest({
+        ...MANIFEST,
+        conditions: [{ condition: "cold", mesh_size: "1km", nearest_file: "a.parquet" }],
       }).ok,
     ).toBe(false);
   });
@@ -165,7 +196,7 @@ describe("study20DataUrl", () => {
     expect(study20DataUrl("https://example.test/RightsizingJPMap/", "manifest.json")).toBe(
       `https://example.test/RightsizingJPMap/${STUDY20_DATA_DIR}manifest.json`,
     );
-    expect(STUDY20_DATA_DIR).toBe("data/study-20/v3/");
+    expect(STUDY20_DATA_DIR).toBe("data/study-20/v4/");
   });
 });
 
@@ -180,6 +211,10 @@ describe("SQL の組み立て", () => {
     expect(sql).toContain("AS medical_distance_km");
     expect(sql).toContain("AS medical_idx");
     expect(sql).toContain("NOT p.masked");
+    expect(sql).toContain("AS demand");
+    // 傷病ごとの最寄りの病院も、同じ問い合わせで読む
+    expect(sql).toContain("LEFT JOIN nearest_medical_stroke n_medical_stroke");
+    expect(sql).toContain("AS medical_stroke_time_min");
     expect(emptyNearestSql("medical")).toContain("CREATE OR REPLACE TABLE nearest_medical (");
   });
 
@@ -191,6 +226,10 @@ describe("SQL の組み立て", () => {
     expect(createTableSql("mesh", "mesh_1km.parquet")).toBe(
       "CREATE OR REPLACE TABLE mesh AS SELECT * FROM read_parquet('mesh_1km.parquet')",
     );
+    expect(medicalAreasSql("admin_geom.parquet", "secondary_medical_area.csv")).toContain(
+      "read_csv('secondary_medical_area.csv'",
+    );
+    expect(() => medicalAreasSql("admin_geom.parquet", "x'; --.csv")).toThrow();
   });
 });
 

@@ -1,5 +1,6 @@
 // 検討ページ（study-20）の地図に重ねるもの。地図そのものは map.ts の startMap で作り、ここは次のことだけを扱う。
 // - メッシュの塗り、施設の印、選んだ矩形の deck.gl のレイヤー
+// - 二次医療圏の境界と名前の、MapLibre のレイヤー
 // - ドラッグでの矩形の選択（Shift + ドラッグと、「範囲で選ぶ」を押している間のドラッグ）
 
 import { IconLayer, PolygonLayer } from "@deck.gl/layers";
@@ -9,6 +10,7 @@ import { err, ok, type Result } from "../core/result";
 import type { GeoBox } from "../core/study-20/crossfilter";
 import { FACILITY_KINDS, type FacilityKind } from "../core/study-20/data";
 import { FACILITY_MARK_SIZE, type FacilityMarkUrls } from "../core/study-20/marks";
+import type { MedicalAreas } from "../core/study-20/medical-area";
 import type { FacilityRef } from "../core/study-20/mesh-table";
 import { meshLayer } from "./deck-layers";
 import type { MapError, MapHandle } from "./map";
@@ -31,6 +33,8 @@ export type FacilityMarks = {
   /** 添字は施設の番号。選択だけを変えたときは、前と同じ配列を渡す */
   readonly points: readonly FacilityPoint[];
   readonly selected: readonly number[];
+  /** 印を出さない施設の番号。番号が添字とずれないよう、points からは外さずに渡す */
+  readonly hidden: ReadonlySet<number>;
   /** ポインタを置いている施設。なければ null */
   readonly hovered: number | null;
   readonly icons: FacilityMarkUrls;
@@ -55,11 +59,12 @@ const facilityLayer = ({
   kind,
   points,
   selected,
+  hidden,
   hovered,
   icons,
 }: FacilityMarks): IconLayer<FacilityPoint> => {
   const chosen = new Set(selected);
-  const key = `${selected.join(",")}|${hovered ?? ""}`;
+  const key = `${selected.join(",")}|${hovered ?? ""}|${[...hidden].join(",")}`;
   return new IconLayer<FacilityPoint>({
     id: facilityLayerId(kind),
     pickable: true,
@@ -71,11 +76,13 @@ const facilityLayer = ({
       height: FACILITY_MARK_SIZE,
     }),
     getSize: (_, { index }) =>
-      index === hovered
-        ? MARK_SIZE.hovered
-        : chosen.has(index)
-          ? MARK_SIZE.selected
-          : MARK_SIZE.normal,
+      hidden.has(index)
+        ? 0
+        : index === hovered
+          ? MARK_SIZE.hovered
+          : chosen.has(index)
+            ? MARK_SIZE.selected
+            : MARK_SIZE.normal,
     sizeUnits: "pixels",
     updateTriggers: { getIcon: key, getSize: key },
   });
@@ -116,6 +123,106 @@ export const setStudyLayers = (handle: MapHandle, layers: StudyLayers): Result<v
         ...layers.facilities.map(facilityLayer),
       ],
     });
+    return ok(undefined);
+  } catch (e) {
+    return err({ kind: "update-failed", message: messageOf(e) });
+  }
+};
+
+const AREA_LINE_SOURCE_ID = "study-medical-area-lines";
+const AREA_LABEL_SOURCE_ID = "study-medical-area-labels";
+const AREA_CASING_LAYER_ID = "study-medical-area-casing";
+const AREA_LINE_LAYER_ID = "study-medical-area-line";
+const AREA_LABEL_LAYER_ID = "study-medical-area-label";
+const AREA_LAYER_IDS = [AREA_CASING_LAYER_ID, AREA_LINE_LAYER_ID, AREA_LABEL_LAYER_ID] as const;
+
+/** 境界の線と圏域の名前の色。DADS の SolidGray の 900。メッシュのどの配色とも重ならないように、無彩色にする */
+const AREA_COLOR = "#1a1a1a";
+
+/**
+ * 二次医療圏の境界と名前を地図に足す。地図1つにつき1回だけ呼ぶ。
+ * 線は、メッシュの塗りの上、地名の下に描く。濃い塗りの上でも見えるよう、白い縁を付ける。
+ */
+export const addMedicalAreas = (
+  handle: MapHandle,
+  { lines, labels }: MedicalAreas,
+): Result<void, MapError> => {
+  const { map } = handle;
+  const before = handle.insertBefore.boundary;
+  try {
+    map.addSource(AREA_LINE_SOURCE_ID, {
+      type: "geojson",
+      data: {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "MultiLineString",
+          coordinates: lines.map((line) => line.map(([lon, lat]) => [lon, lat])),
+        },
+      },
+    });
+    map.addSource(AREA_LABEL_SOURCE_ID, {
+      type: "geojson",
+      data: {
+        type: "FeatureCollection",
+        features: labels.map(({ area, position: [lon, lat] }) => ({
+          type: "Feature",
+          properties: { name: area },
+          geometry: { type: "Point", coordinates: [lon, lat] },
+        })),
+      },
+    });
+    const layout = { "line-join": "round", "line-cap": "round" } as const;
+    map.addLayer(
+      {
+        id: AREA_CASING_LAYER_ID,
+        type: "line",
+        source: AREA_LINE_SOURCE_ID,
+        layout,
+        paint: { "line-color": "#ffffff", "line-width": 4, "line-opacity": 0.8 },
+      },
+      before,
+    );
+    map.addLayer(
+      {
+        id: AREA_LINE_LAYER_ID,
+        type: "line",
+        source: AREA_LINE_SOURCE_ID,
+        layout,
+        paint: { "line-color": AREA_COLOR, "line-width": 1.5 },
+      },
+      before,
+    );
+    map.addLayer({
+      id: AREA_LABEL_LAYER_ID,
+      type: "symbol",
+      source: AREA_LABEL_SOURCE_ID,
+      layout: {
+        // 圏域の名前には市と同じもの（長野、松本など）があるので、「医療圏」を付けて見分ける
+        "text-field": ["concat", ["get", "name"], "医療圏"],
+        "text-font": ["Noto Sans JP", "sans-serif"],
+        "text-size": 14,
+        "text-allow-overlap": true,
+      },
+      paint: { "text-color": AREA_COLOR, "text-halo-color": "#ffffff", "text-halo-width": 2 },
+    });
+    return ok(undefined);
+  } catch (e) {
+    return err({ kind: "update-failed", message: messageOf(e) });
+  }
+};
+
+/** 二次医療圏の境界と名前を、出すか隠す。まだ足していなければ、何もしない */
+export const setMedicalAreasVisible = (
+  { map }: MapHandle,
+  visible: boolean,
+): Result<void, MapError> => {
+  try {
+    for (const id of AREA_LAYER_IDS) {
+      if (map.getLayer(id) !== undefined) {
+        map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
+      }
+    }
     return ok(undefined);
   } catch (e) {
     return err({ kind: "update-failed", message: messageOf(e) });

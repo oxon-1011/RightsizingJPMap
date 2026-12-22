@@ -1,7 +1,13 @@
 // メッシュの表（1行が1メッシュ）と施設の表の形。画面の設定から app が作り、core の関数に渡す。
 
 import { err, ok, type Result } from "../result";
-import { FACILITY_KINDS, type FacilityKind } from "./data";
+import {
+  CONDITIONS,
+  type Condition,
+  type ConditionChoice,
+  type FacilityKind,
+  isCondition,
+} from "./data";
 
 /**
  * メッシュごとの、最寄りの施設。列の長さと順序は、メッシュの表と同じである。
@@ -35,8 +41,12 @@ export type MeshBase = {
   readonly changePct: Float32Array;
   /** 高齢化率（%）。年齢の区分の合計が 0 のメッシュは NaN */
   readonly agingPct: Float32Array;
-  /** 種類ごとの、最寄りの施設 */
+  /** 推計搬送人員（人/年）。秘匿の印のあるメッシュは NaN */
+  readonly demand: Float32Array;
+  /** 種類ごとの、最寄りの施設。病院は、すべての病院を候補にしたもの */
   readonly nearest: MeshNearest;
+  /** 傷病ごとの、その傷病に対応する病院だけを候補にした最寄り */
+  readonly nearestByCondition: Readonly<Record<Condition, NearestColumns>>;
 };
 
 /**
@@ -55,17 +65,26 @@ export const ON_SCENE_MIN = 20;
 export const totalMinOf = ({ fire, medical }: MeshNearest): Float32Array =>
   fire.timeMin.map((time, i) => time + ON_SCENE_MIN + (medical.timeMin[i] ?? Number.NaN));
 
-/** メッシュの表。問い合わせの結果に、総所要時間の列を足したもの */
-export type MeshTable = MeshBase & {
+/**
+ * メッシュの表。問い合わせの結果に、総所要時間の列を足したもの。
+ * nearest の病院は、選んだ傷病に対応する病院だけでの最寄りである。
+ */
+export type MeshTable = Omit<MeshBase, "nearestByCondition"> & {
   /** 総所要時間（分）。消防か病院のどちらかの時間がないメッシュは NaN */
   readonly totalMin: Float32Array;
 };
 
-/** 問い合わせの結果から、メッシュの表を作る。もとの列は写さず、同じ配列を指す */
-export const meshTableOf = (base: MeshBase): MeshTable => ({
-  ...base,
-  totalMin: totalMinOf(base.nearest),
-});
+/** 問い合わせの結果と、選んだ傷病から、メッシュの表を作る。もとの列は写さず、同じ配列を指す */
+export const meshTableOf = (
+  { nearestByCondition, ...base }: MeshBase,
+  condition: ConditionChoice,
+): MeshTable => {
+  const nearest: MeshNearest =
+    condition === "any"
+      ? base.nearest
+      : { fire: base.nearest.fire, medical: nearestByCondition[condition] };
+  return { ...base, nearest, totalMin: totalMinOf(nearest) };
+};
 
 /** 施設の種類と番号の組。番号は、種類ごとの施設の表の添字である */
 export type FacilityRef = { readonly kind: FacilityKind; readonly idx: number };
@@ -110,6 +129,8 @@ export type Hospital = FacilityCommon & {
   readonly beds: number | null;
   /** もとのデータの基準日（YYYY-MM-DD） */
   readonly asOf: string;
+  /** 対応する傷病。どれにも対応しない病院は空 */
+  readonly conditions: readonly Condition[];
 };
 
 export type Facility = FireFacility | Hospital;
@@ -117,10 +138,34 @@ export type Facility = FireFacility | Hospital;
 /** 種類ごとの施設の表 */
 export type FacilitiesByKind = Readonly<Record<FacilityKind, readonly Facility[]>>;
 
+/** 選んだ傷病での、最寄りの候補になる施設か。消防の施設は、傷病によらず候補になる */
+export const isCandidate = (facility: Facility, condition: ConditionChoice): boolean =>
+  facility.kind === "fire" || condition === "any" || facility.conditions.includes(condition);
+
 export const NO_FACILITIES: FacilitiesByKind = { fire: [], medical: [] };
 
 export const isFireFacilityType = (value: unknown): value is FireFacilityType =>
   value === "hq" || value === "fire_station" || value === "branch" || value === "sub_office";
+
+/** 最寄りの施設の3つの列を取り出す。key は sql.ts の NearestKey */
+const nearestFromColumns = (
+  numRows: number,
+  columns: ReadonlyMap<string, unknown>,
+  key: string,
+): Result<NearestColumns, string> => {
+  const timeMin = columns.get(`${key}_time_min`);
+  const distanceKm = columns.get(`${key}_distance_km`);
+  const idx = columns.get(`${key}_idx`);
+  if (!(timeMin instanceof Float32Array)) return err(`${key}_time_min が Float32Array でない`);
+  if (!(distanceKm instanceof Float32Array)) {
+    return err(`${key}_distance_km が Float32Array でない`);
+  }
+  if (!(idx instanceof Int16Array)) return err(`${key}_idx が Int16Array でない`);
+  if ([timeMin, distanceKm, idx].some((column) => column.length !== numRows)) {
+    return err("列の長さが行の数と違う");
+  }
+  return ok({ timeMin, distanceKm, idx });
+};
 
 /**
  * 問い合わせ（sql.ts の meshTableSql）の結果の列から、メッシュの表のもとを作る。
@@ -136,29 +181,46 @@ export const meshBaseFromColumns = (
   const pop = columns.get("pop");
   const changePct = columns.get("change_pct");
   const agingPct = columns.get("aging_pct");
+  const demand = columns.get("demand");
   if (!(code instanceof Uint32Array)) return err("mesh_code が Uint32Array でない");
   if (!(lon instanceof Float64Array)) return err("lon が Float64Array でない");
   if (!(lat instanceof Float64Array)) return err("lat が Float64Array でない");
   if (!(pop instanceof Float32Array)) return err("pop が Float32Array でない");
   if (!(changePct instanceof Float32Array)) return err("change_pct が Float32Array でない");
   if (!(agingPct instanceof Float32Array)) return err("aging_pct が Float32Array でない");
-  const lengths: { readonly length: number }[] = [code, lon, lat, pop, changePct, agingPct];
-  const nearest: Partial<Record<FacilityKind, NearestColumns>> = {};
-  for (const kind of FACILITY_KINDS) {
-    const timeMin = columns.get(`${kind}_time_min`);
-    const distanceKm = columns.get(`${kind}_distance_km`);
-    const idx = columns.get(`${kind}_idx`);
-    if (!(timeMin instanceof Float32Array)) return err(`${kind}_time_min が Float32Array でない`);
-    if (!(distanceKm instanceof Float32Array)) {
-      return err(`${kind}_distance_km が Float32Array でない`);
-    }
-    if (!(idx instanceof Int16Array)) return err(`${kind}_idx が Int16Array でない`);
-    nearest[kind] = { timeMin, distanceKm, idx };
-    lengths.push(timeMin, distanceKm, idx);
+  if (!(demand instanceof Float32Array)) return err("demand が Float32Array でない");
+  if ([code, lon, lat, pop, changePct, agingPct, demand].some((c) => c.length !== numRows)) {
+    return err("列の長さが行の数と違う");
   }
-  const { fire, medical } = nearest;
-  if (fire === undefined || medical === undefined) return err("最寄りの施設の列がない");
-  if (lengths.some((column) => column.length !== numRows)) return err("列の長さが行の数と違う");
+  const read = (key: string) => nearestFromColumns(numRows, columns, key);
+  const fire = read("fire");
+  if (!fire.ok) return fire;
+  const medical = read("medical");
+  if (!medical.ok) return medical;
+  const byCondition: Partial<Record<Condition, NearestColumns>> = {};
+  for (const condition of CONDITIONS) {
+    const nearest = read(`medical_${condition}`);
+    if (!nearest.ok) return nearest;
+    byCondition[condition] = nearest.value;
+  }
+  const {
+    severe,
+    stroke,
+    myocardial_infarction: myocardialInfarction,
+    aortic_dissection: aorticDissection,
+    perinatal,
+    child,
+  } = byCondition;
+  if (
+    severe === undefined ||
+    stroke === undefined ||
+    myocardialInfarction === undefined ||
+    aorticDissection === undefined ||
+    perinatal === undefined ||
+    child === undefined
+  ) {
+    return err("傷病ごとの最寄りの病院の列がない");
+  }
   return ok({
     length: numRows,
     code,
@@ -167,7 +229,16 @@ export const meshBaseFromColumns = (
     pop,
     changePct,
     agingPct,
-    nearest: { fire, medical },
+    demand,
+    nearest: { fire: fire.value, medical: medical.value },
+    nearestByCondition: {
+      severe,
+      stroke,
+      myocardial_infarction: myocardialInfarction,
+      aortic_dissection: aorticDissection,
+      perinatal,
+      child,
+    },
   });
 };
 
@@ -224,6 +295,7 @@ const hospitalFromRow = (row: Row, index: number): Result<Hospital, string> => {
     lat,
     bed_total: beds,
     as_of: asOf,
+    conditions,
   } = row;
   if (idx !== index) return err(`施設の番号が連番でない: ${index} 行め`);
   if (typeof name !== "string") return err(`病院の名前がない: ${index} 行め`);
@@ -233,7 +305,11 @@ const hospitalFromRow = (row: Row, index: number): Result<Hospital, string> => {
   }
   if (beds !== null && typeof beds !== "number") return err(`病床の数が数でない: ${index} 行め`);
   if (typeof asOf !== "string") return err(`基準日が文字列でない: ${index} 行め`);
-  return ok({ kind: "medical", idx, name, address, lon, lat, beds, asOf });
+  if (typeof conditions !== "string") return err(`対応する傷病が文字列でない: ${index} 行め`);
+  const names = conditions === "" ? [] : conditions.split(" ");
+  const known = names.filter(isCondition);
+  if (known.length !== names.length) return err(`知らない傷病がある: ${index} 行め`);
+  return ok({ kind: "medical", idx, name, address, lon, lat, beds, asOf, conditions: known });
 };
 
 /**

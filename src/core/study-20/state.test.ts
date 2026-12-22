@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { meshDataOf, NO_CLAUSES } from "./crossfilter";
 import { FACILITY_KINDS, kindsOf, type MeshSize, type Study20Manifest, TIME_MODES } from "./data";
-import { type FacilitiesByKind, type Facility, type MeshTable, meshTableOf } from "./mesh-table";
+import {
+  type FacilitiesByKind,
+  type Facility,
+  type MeshBase,
+  type MeshTable,
+  meshTableOf,
+} from "./mesh-table";
 import {
   clauseItems,
   colorVarsOf,
@@ -23,12 +29,18 @@ import {
   withScatter,
   withSettings,
 } from "./state";
+import { everyCondition } from "./test-support";
 import { VARS } from "./vars";
 
 /** 消防からの時間と病院までの時間だけを決めた、メッシュの表。2つの配列の長さは同じにする */
 const tableOf = (fireMin: readonly number[], medicalMin: readonly number[]): MeshTable => {
   const n = fireMin.length;
-  return meshTableOf({
+  const medical = {
+    timeMin: Float32Array.from(medicalMin),
+    distanceKm: new Float32Array(n),
+    idx: new Int16Array(n),
+  };
+  const base: MeshBase = {
     length: n,
     code: new Uint32Array(n),
     lon: new Float64Array(n),
@@ -36,19 +48,18 @@ const tableOf = (fireMin: readonly number[], medicalMin: readonly number[]): Mes
     pop: new Float32Array(n),
     changePct: new Float32Array(n),
     agingPct: new Float32Array(n),
+    demand: new Float32Array(n),
     nearest: {
       fire: {
         timeMin: Float32Array.from(fireMin),
         distanceKm: new Float32Array(n),
         idx: new Int16Array(n),
       },
-      medical: {
-        timeMin: Float32Array.from(medicalMin),
-        distanceKm: new Float32Array(n),
-        idx: new Int16Array(n),
-      },
+      medical,
     },
-  });
+    nearestByCondition: everyCondition(medical),
+  };
+  return meshTableOf(base, "any");
 };
 
 const NaN_ = Number.NaN;
@@ -75,13 +86,22 @@ const hospital = (idx: number, name: string): Facility => ({
   lat: 36,
   beds: 100,
   asOf: "2026-06-01",
+  conditions: ["severe"],
 });
 
 // 総所要時間を見ている状態。総所要時間の範囲は 40 分以上
 const full: StudyState = {
   settings: INITIAL_STATE.settings,
   clauses: {
-    ranges: { total: [10, 35], fire: null, medical: null, pop: null, change: [0, 9], aging: null },
+    ranges: {
+      total: [10, 35],
+      fire: null,
+      medical: null,
+      pop: null,
+      change: [0, 9],
+      aging: null,
+      demand: null,
+    },
     scatter: { x: [0, 4], y: [0, 9] },
     geo: { west: 138, east: 138.5, south: 36, north: 36.5 },
     facilities: { fire: [1, 0, 2], medical: [0] },
@@ -251,6 +271,42 @@ describe("withSettings", () => {
   });
 });
 
+describe("withSettings（傷病）", () => {
+  it("傷病を変えると、病院までの時間と総所要時間の範囲、病院の選択、病院までの時間を軸にした散布図の矩形を外す", () => {
+    expect(allTimes.settings.scatterY).toBe("medical");
+    const next = withSettings(allTimes, { condition: "stroke" });
+    expect(next.settings.condition).toBe("stroke");
+    expect(next.clauses.ranges).toEqual({
+      ...allTimes.clauses.ranges,
+      total: null,
+      medical: null,
+    });
+    expect(next.clauses.scatter).toBeNull();
+    expect(next.clauses.facilities).toEqual({ fire: [1, 0, 2], medical: null });
+    expect(next.clauses.geo).toEqual(allTimes.clauses.geo);
+  });
+
+  it("散布図の軸がどちらも病院までの時間に頼らなければ、矩形は残る", () => {
+    const state: StudyState = {
+      ...full,
+      settings: { ...full.settings, scatterX: "fire", scatterY: "demand" },
+    };
+    expect(withSettings(state, { condition: "child" }).clauses.scatter).toEqual(
+      full.clauses.scatter,
+    );
+  });
+
+  it("傷病が同じなら、条件は残る", () => {
+    expect(withSettings(full, { condition: "any" }).clauses).toEqual(full.clauses);
+  });
+
+  it("数えるものと、二次医療圏の境界の表示を変えても、条件は残る", () => {
+    const next = withSettings(full, { weight: "demand", showMedicalAreas: false });
+    expect(next.clauses).toEqual(full.clauses);
+    expect(next.settings).toMatchObject({ weight: "demand", showMedicalAreas: false });
+  });
+});
+
 describe("rankKindOf", () => {
   it("総所要時間を見ている間は、選んだ種類の施設を棒に出す", () => {
     expect(rankKindOf({ ...DEFAULT_SETTINGS, timeMode: "total", rankKind: "fire" })).toBe("fire");
@@ -274,18 +330,21 @@ describe("colorVarsOf", () => {
       "pop",
       "change",
       "aging",
+      "demand",
     ]);
     expect(colorVarsOf({ ...DEFAULT_SETTINGS, timeMode: "fire" })).toEqual([
       "fire",
       "pop",
       "change",
       "aging",
+      "demand",
     ]);
     expect(colorVarsOf({ ...DEFAULT_SETTINGS, timeMode: "medical" })).toEqual([
       "medical",
       "pop",
       "change",
       "aging",
+      "demand",
     ]);
   });
 });
@@ -305,6 +364,7 @@ describe("fitToData", () => {
       pop: null,
       change: [0, 9],
       aging: null,
+      demand: null,
     });
     expect(next.clauses.scatter).toBeNull();
     expect(next.clauses.facilities).toEqual({ fire: null, medical: null });
@@ -321,6 +381,7 @@ describe("fitToData", () => {
       pop: null,
       change: [0, 9],
       aging: null,
+      demand: null,
     });
     expect(next.clauses.facilities).toEqual({ fire: [1, 0, 2], medical: null });
     // 散布図の縦の軸が病院までの時間なので、矩形も外す
@@ -426,6 +487,8 @@ describe("exampleAvailable", () => {
         roadNetwork: "OpenStreetMap",
       },
     ],
+    conditions: [],
+    medicalAreaFile: "secondary_medical_area.csv",
   };
 
   const availableIds = (meshSize: MeshSize): readonly string[] =>

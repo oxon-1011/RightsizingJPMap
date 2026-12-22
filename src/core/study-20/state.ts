@@ -1,8 +1,9 @@
 // 検討ページの状態の形と、更新の関数。ストア（src/app/study-20/）は、ここの関数を呼ぶだけにする。
 // 持つのは、もとになる状態（設定と条件）だけである。集計の結果や色は、ここから導く。
 
-import { type Clauses, type GeoBox, type MeshData, NO_CLAUSES } from "./crossfilter";
+import { type Clauses, type GeoBox, type MeshData, NO_CLAUSES, type Weight } from "./crossfilter";
 import {
+  type ConditionChoice,
   FACILITY_KIND_NOUNS,
   FACILITY_KINDS,
   type FacilityKind,
@@ -22,6 +23,7 @@ import {
   VAR_KEYS,
   VARS,
   type VarKey,
+  varLabel,
 } from "./vars";
 
 export type Settings = {
@@ -32,16 +34,23 @@ export type Settings = {
    * 地図には、この時間に関わる種類の施設（総所要時間なら、消防と病院の両方）の印を出す。
    */
   readonly timeMode: TimeMode;
+  /**
+   * 傷病。病院までの時間と総所要時間が、その傷病に対応する病院だけを候補にしたものになる。
+   * 地図の病院の印と、病院ごとの棒も、対応する病院だけにする。
+   */
+  readonly condition: ConditionChoice;
   /** 時間のしきい値（分）。「しきい値以上のメッシュの人口」に使う */
   readonly thresholdMin: number;
-  /** ヒストグラムと散布図で、メッシュの数の代わりに人口を数える */
-  readonly weightByPop: boolean;
+  /** ヒストグラムと散布図で数えるもの */
+  readonly weight: Weight;
   /** 地図を塗る変数。時間の変数は、見る時間と同じものだけを選べる */
   readonly colorBy: VarKey;
   readonly scatterX: VarKey;
   readonly scatterY: VarKey;
   /** 総所要時間を見ている間に、施設ごとの棒に出す施設の種類 */
   readonly rankKind: FacilityKind;
+  /** 二次医療圏の境界と名前を、地図に出すか */
+  readonly showMedicalAreas: boolean;
 };
 
 /** 見る時間ごとの、しきい値の選択肢（分）と、はじめの値 */
@@ -58,12 +67,14 @@ export const DEFAULT_SETTINGS: Settings = {
   year: 2050,
   meshSize: "1km",
   timeMode: "total",
+  condition: "any",
   thresholdMin: THRESHOLDS.total.initial,
-  weightByPop: true,
+  weight: "pop",
   colorBy: "total",
   scatterX: "fire",
   scatterY: "medical",
   rankKind: "fire",
+  showMedicalAreas: true,
 };
 
 export type StudyState = { readonly settings: Settings; readonly clauses: Clauses };
@@ -115,20 +126,37 @@ const withoutFacilities = (
     ? facilities
     : { ...facilities, ...Object.fromEntries(kinds.map((kind) => [kind, null])) };
 
+/** 病院までの時間を含む変数。傷病を変えると、値が変わる */
+const usesMedical = (key: VarKey): boolean => key === "total" || key === "medical";
+
+/** 病院までの時間に頼る条件を外す */
+const withoutMedical = (clauses: Clauses, { scatterX, scatterY }: Settings): Clauses => ({
+  ...clauses,
+  ranges: withoutRanges(clauses.ranges, VAR_KEYS.filter(usesMedical)),
+  scatter: usesMedical(scatterX) || usesMedical(scatterY) ? null : clauses.scatter,
+  facilities: withoutFacilities(clauses.facilities, ["medical"]),
+});
+
 /**
  * 設定を変える。条件のうち、変えたあとの設定では画面に出ない表示のものを外す。
  * - 散布図の軸を変えたら、散布図の矩形を外す（ビンの番号が、別の変数のものになる）。
  * - 見る時間を変えたら、ほかの時間の範囲を外す（ヒストグラムに出るのは、見ている時間だけである）。
  *   地図に印の出ない種類の施設の選択も外す。
  *   地図を時間で塗っていれば、新しい時間で塗る。しきい値が新しい時間の選択肢になければ、はじめの値にする。
+ * - 傷病を変えたら、病院までの時間に頼る条件（病院までの時間と総所要時間の範囲、病院の選択、
+ *   そのどちらかの時間を軸に持つ散布図の矩形）を外す。同じ範囲でも、別の病院までの時間を指すことになるからである。
  */
 export const withSettings = (state: StudyState, patch: Partial<Settings>): StudyState => {
   const merged = { ...state.settings, ...patch };
   const axesChanged =
     merged.scatterX !== state.settings.scatterX || merged.scatterY !== state.settings.scatterY;
-  const scatter = axesChanged ? null : state.clauses.scatter;
+  const clauses =
+    merged.condition === state.settings.condition
+      ? state.clauses
+      : withoutMedical(state.clauses, state.settings);
+  const scatter = axesChanged ? null : clauses.scatter;
   if (merged.timeMode === state.settings.timeMode) {
-    return { settings: merged, clauses: { ...state.clauses, scatter } };
+    return { settings: merged, clauses: { ...clauses, scatter } };
   }
   const mode = merged.timeMode;
   const thresholds = THRESHOLDS[mode];
@@ -143,14 +171,14 @@ export const withSettings = (state: StudyState, patch: Partial<Settings>): Study
         : thresholds.initial,
     },
     clauses: {
-      ...state.clauses,
+      ...clauses,
       scatter,
       ranges: withoutRanges(
-        state.clauses.ranges,
+        clauses.ranges,
         TIME_MODES.filter((key) => key !== mode),
       ),
       facilities: withoutFacilities(
-        state.clauses.facilities,
+        clauses.facilities,
         FACILITY_KINDS.filter((kind) => !visible.includes(kind)),
       ),
     },
@@ -225,7 +253,11 @@ export const clauseItems = (
   for (const key of VAR_KEYS) {
     const range = clauses.ranges[key];
     if (range !== null) {
-      items.push({ id: key, label: VARS[key].label, text: formatBinRange(VARS[key], range) });
+      items.push({
+        id: key,
+        label: varLabel(key, settings.condition),
+        text: formatBinRange(VARS[key], range),
+      });
     }
   }
   if (clauses.scatter !== null) {

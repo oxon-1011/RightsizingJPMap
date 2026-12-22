@@ -1,13 +1,20 @@
 // 検討ページの画面に出す値を、集計の結果から作る純関数。部品（.tsx）は、ここが返す文字と数を並べるだけにする。
 
-import type { CrossfilterResult, Layers } from "../../core/study-20/crossfilter";
-import { FACILITY_KIND_NOUNS, type FacilityKind, type TimeMode } from "../../core/study-20/data";
+import type { CrossfilterResult, Layers, Weight } from "../../core/study-20/crossfilter";
+import {
+  CONDITION_SHORT_LABELS,
+  type ConditionChoice,
+  FACILITY_KIND_NOUNS,
+  type FacilityKind,
+  type TimeMode,
+} from "../../core/study-20/data";
 import {
   type FacilitiesByKind,
   type Facility,
   FIRE_FACILITY_TYPE_LABELS,
   type FireFacility,
   type Hospital,
+  isCandidate,
   type MeshTable,
   ON_SCENE_MIN,
 } from "../../core/study-20/mesh-table";
@@ -26,6 +33,32 @@ const COUNT = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 0 });
 
 /** メッシュの数や台数などの、整数の書き方 */
 export const formatCount = (value: number): string => COUNT.format(Math.round(value));
+
+/** グラフで数えるものの、設定の選択肢の名前 */
+export const WEIGHT_LABELS: Readonly<Record<Weight, string>> = {
+  pop: "人口",
+  demand: "推計搬送人員",
+  mesh: "メッシュの数",
+};
+
+/** グラフで数えるものの、単位を添えた名前 */
+export const WEIGHT_UNIT_LABELS: Readonly<Record<Weight, string>> = {
+  pop: "人口（人）",
+  demand: "推計搬送人員（人/年）",
+  mesh: "メッシュの数",
+};
+
+/** 「最寄りの病院」に、選んだ傷病を添える。消防の施設には、傷病は効かない */
+export const nearestLabel = (kind: FacilityKind, condition: ConditionChoice): string =>
+  kind === "medical" && condition !== "any"
+    ? `最寄りの病院（${CONDITION_SHORT_LABELS[condition]}）`
+    : `最寄りの${FACILITY_KIND_NOUNS[kind]}`;
+
+/** 選んだ傷病での候補になる施設の数 */
+export const candidateCount = (
+  facilities: readonly Facility[],
+  condition: ConditionChoice,
+): number => facilities.filter((f) => isCandidate(f, condition)).length;
 
 /** 集計値の1枠。value が大きな数字、note がその下の比べる値 */
 export type Kpi = { readonly label: string; readonly value: string; readonly note: string };
@@ -47,18 +80,18 @@ export const kpis = (
   {
     label: "条件を満たすメッシュの人口",
     value: `${formatPeople(result.pop)} 人`,
-    note: `対象のメッシュの合計 ${formatPeople(result.totalPop)} 人の ${formatShare(result.pop / result.totalPop)}`,
+    note: `合計 ${formatPeople(result.totalPop)} 人の ${formatShare(result.pop / result.totalPop)}。${formatCount(result.count)} メッシュ（全 ${formatCount(result.totalCount)}）`,
   },
   {
-    label: "条件を満たすメッシュの数",
-    value: formatCount(result.count),
-    note: `対象の ${formatCount(result.totalCount)} メッシュの ${formatShare(result.count / result.totalCount)}`,
+    label: "推計搬送人員",
+    value: `${formatPeople(result.demand)} 人/年`,
+    note: `合計 ${formatPeople(result.totalDemand)} 人/年の ${formatShare(result.demand / result.totalDemand)}`,
   },
   hasTime
     ? {
         label: OVER_LABELS[mode](thresholdMin),
         value: `${formatPeople(result.popOver)} 人`,
-        note: `条件を満たす人口の ${formatShare(result.popOver / result.pop)}。条件なしでは ${formatPeople(result.totalPopOver)} 人`,
+        note: `条件を満たす人口の ${formatShare(result.popOver / result.pop)}。搬送人員は ${formatPeople(result.demandOver)} 人/年`,
       }
     : {
         label: OVER_LABELS[mode](thresholdMin),
@@ -86,6 +119,7 @@ const facilityLabel = (facility: Facility, duplicated: ReadonlySet<string>): str
 
 /**
  * 施設ごとの棒の行。その施設が最寄りのメッシュの人口を、ほかの条件を満たす分の多い順に limit 行まで並べる。
+ * 選んだ傷病に対応しない病院は並べない。
  * 選んでいる施設は、順位が下でも末尾に足す（棒から選択を外せるようにする）。
  */
 export const rankRows = (
@@ -93,9 +127,11 @@ export const rankRows = (
   { all, pass }: Layers,
   selected: readonly number[],
   limit: number,
+  condition: ConditionChoice,
 ): readonly RankRow[] => {
   const duplicated = duplicatedNames(facilities);
   const order = facilities
+    .filter((f) => isCandidate(f, condition))
     .map((f) => f.idx)
     .sort((a, b) => (pass[b] ?? 0) - (pass[a] ?? 0) || (all[b] ?? 0) - (all[a] ?? 0) || a - b);
   const top = order.slice(0, limit);
@@ -148,6 +184,14 @@ const hospitalRows = (facility: Hospital): readonly CardRow[] => [
     label: `病床（${facility.asOf} 時点）`,
     value: facility.beds === null ? "数は不明" : `${formatCount(facility.beds)} 床`,
   },
+  {
+    label: "対応する傷病",
+    value:
+      facility.conditions.length === 0
+        ? "一覧に記載なし"
+        : facility.conditions.map((c) => CONDITION_SHORT_LABELS[c]).join("、"),
+    stacked: true,
+  },
 ];
 
 const facilitySubtitle = (facility: Facility): string => {
@@ -193,7 +237,7 @@ export const facilityCard = (
 };
 
 /** メッシュのカードに出す変数。時間は、施設の種類ごとの行で出す */
-const MESH_CARD_VARS = ["pop", "change", "aging"] as const;
+const MESH_CARD_VARS = ["pop", "change", "aging", "demand"] as const;
 
 /** 時間（分）と道のりの距離（km）。どちらかがなければ「—」 */
 const formatTimeAndDistance = (timeMin: number, distanceKm: number): string =>
@@ -207,12 +251,13 @@ const nearestRows = (
   table: MeshTable,
   index: number,
   facilities: FacilitiesByKind,
+  condition: ConditionChoice,
 ): readonly CardRow[] => {
   const columns = table.nearest[kind];
   const facility = facilities[kind][columns.idx[index] ?? -1];
   return [
     {
-      label: `最寄りの${FACILITY_KIND_NOUNS[kind]}`,
+      label: nearestLabel(kind, condition),
       value:
         facility === undefined ? "—" : facilityLabel(facility, duplicatedNames(facilities[kind])),
       stacked: true,
@@ -237,6 +282,7 @@ export const meshCard = (
   table: MeshTable,
   index: number,
   facilities: FacilitiesByKind,
+  condition: ConditionChoice,
 ): CardText => {
   const total =
     Math.round(table.nearest.fire.timeMin[index] ?? Number.NaN) +
@@ -254,9 +300,9 @@ export const meshCard = (
           value: Number.isNaN(value) ? "—" : `${formatValue(def, value)} ${def.unit}`,
         };
       }),
-      ...nearestRows("fire", table, index, facilities),
+      ...nearestRows("fire", table, index, facilities, condition),
       { label: "現場での活動", value: `${ON_SCENE_MIN} 分（固定）` },
-      ...nearestRows("medical", table, index, facilities),
+      ...nearestRows("medical", table, index, facilities, condition),
       { label: "総所要時間", value: Number.isNaN(total) ? "—" : `${total} 分` },
     ],
   };

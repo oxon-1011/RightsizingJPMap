@@ -28,7 +28,15 @@ export type Clauses = {
 };
 
 export const NO_CLAUSES: Clauses = {
-  ranges: { total: null, fire: null, medical: null, pop: null, change: null, aging: null },
+  ranges: {
+    total: null,
+    fire: null,
+    medical: null,
+    pop: null,
+    change: null,
+    aging: null,
+    demand: null,
+  },
   scatter: null,
   geo: null,
   facilities: { fire: null, medical: null },
@@ -57,6 +65,7 @@ export const meshDataOf = (table: MeshTable): MeshData => ({
     pop: binsOf(table, "pop"),
     change: binsOf(table, "change"),
     aging: binsOf(table, "aging"),
+    demand: binsOf(table, "demand"),
   },
   hasTime: {
     total: hasValue(table, "total"),
@@ -76,11 +85,18 @@ const FACILITY_BITS: Readonly<Record<FacilityKind, number>> = {
 /** ビンごとの値。all は条件を当てない全体、pass はそのビューのほかの条件を満たす分 */
 export type Layers = { readonly all: Float64Array; readonly pass: Float64Array };
 
+/** グラフで数えるもの。pop は人口、demand は推計搬送人員、mesh はメッシュの数 */
+export const WEIGHTS = ["pop", "demand", "mesh"] as const;
+export type Weight = (typeof WEIGHTS)[number];
+
+export const isWeight = (value: unknown): value is Weight =>
+  WEIGHTS.some((weight) => weight === value);
+
 export type CrossfilterOptions = {
   readonly scatterX: VarKey;
   readonly scatterY: VarKey;
-  /** ヒストグラムと散布図で、メッシュの数の代わりに人口を数える */
-  readonly weightByPop: boolean;
+  /** ヒストグラムと散布図で数えるもの */
+  readonly weight: Weight;
   /** しきい値と比べる時間 */
   readonly thresholdVar: TimeMode;
   /** 時間のしきい値（分） */
@@ -115,6 +131,11 @@ export type CrossfilterResult = {
   readonly popOver: number;
   /** 全体のうち、時間がしきい値以上のメッシュの人口 */
   readonly totalPopOver: number;
+  /** すべての条件を満たすメッシュの推計搬送人員（人/年）。値のないメッシュ（秘匿の印のあるもの）は 0 として足す */
+  readonly demand: number;
+  readonly totalDemand: number;
+  /** すべての条件を満たすメッシュのうち、時間がしきい値以上のメッシュの推計搬送人員 */
+  readonly demandOver: number;
 };
 
 const inRange = (bin: number, range: BinRange): boolean => bin >= range[0] && bin <= range[1];
@@ -164,6 +185,9 @@ export const crossfilter = (
   let totalPop = 0;
   let popOver = 0;
   let totalPopOver = 0;
+  let demand = 0;
+  let totalDemand = 0;
+  let demandOver = 0;
   for (let i = 0; i < n; i++) {
     let f = 0;
     for (let v = 0; v < VAR_KEYS.length; v++) {
@@ -192,9 +216,12 @@ export const crossfilter = (
     fail[i] = f;
 
     const p = table.pop[i] ?? 0;
-    const weight = options.weightByPop ? p : 1;
+    const rawDemand = table.demand[i] ?? Number.NaN;
+    const d = Number.isNaN(rawDemand) ? 0 : rawDemand;
+    const weight = options.weight === "pop" ? p : options.weight === "demand" ? d : 1;
     const over = (thresholdColumn[i] ?? Number.NaN) >= options.thresholdMin;
     totalPop += p;
+    totalDemand += d;
     if (over) totalPopOver += p;
     for (let v = 0; v < VAR_KEYS.length; v++) {
       const h = hist[v];
@@ -225,10 +252,14 @@ export const crossfilter = (
     if (f === 0) {
       count++;
       pop += p;
-      if (over) popOver += p;
+      demand += d;
+      if (over) {
+        popOver += p;
+        demandOver += d;
+      }
     }
   }
-  const [total, fire, medical, popHist, change, aging] = hist;
+  const [total, fire, medical, popHist, change, aging, demandHist] = hist;
   const [fireTotals, medicalTotals] = byKind;
   if (
     total === undefined ||
@@ -237,6 +268,7 @@ export const crossfilter = (
     popHist === undefined ||
     change === undefined ||
     aging === undefined ||
+    demandHist === undefined ||
     fireTotals === undefined ||
     medicalTotals === undefined
   ) {
@@ -244,7 +276,7 @@ export const crossfilter = (
   }
   return {
     fail,
-    hist: { total, fire, medical, pop: popHist, change, aging },
+    hist: { total, fire, medical, pop: popHist, change, aging, demand: demandHist },
     scatter,
     facilities: {
       fire: { pop: fireTotals.pop, meshes: fireTotals.meshes },
@@ -256,5 +288,8 @@ export const crossfilter = (
     totalPop,
     popOver,
     totalPopOver,
+    demand,
+    totalDemand,
+    demandOver,
   };
 };

@@ -10,6 +10,7 @@ import {
 } from "./crossfilter";
 import { FACILITY_KINDS, type FacilityKind } from "./data";
 import { type MeshBase, type MeshTable, meshTableOf, ON_SCENE_MIN, totalMinOf } from "./mesh-table";
+import { everyCondition } from "./test-support";
 import { toBin, VAR_KEYS, VARS, type VarKey } from "./vars";
 
 type Row = {
@@ -18,6 +19,7 @@ type Row = {
   readonly pop: number;
   readonly change: number;
   readonly aging: number;
+  readonly demand: number;
   /** 消防の施設からの時間（分）と、最寄りの消防の施設の番号 */
   readonly fire: number;
   readonly fireIdx: number;
@@ -34,6 +36,7 @@ const baseOf = (rows: readonly Row[]): MeshBase => ({
   pop: Float32Array.from(rows.map((r) => r.pop)),
   changePct: Float32Array.from(rows.map((r) => r.change)),
   agingPct: Float32Array.from(rows.map((r) => r.aging)),
+  demand: Float32Array.from(rows.map((r) => r.demand)),
   nearest: {
     fire: {
       timeMin: Float32Array.from(rows.map((r) => r.fire)),
@@ -46,15 +49,21 @@ const baseOf = (rows: readonly Row[]): MeshBase => ({
       idx: Int16Array.from(rows.map((r) => r.medicalIdx)),
     },
   },
+  // 傷病を選ぶと、どのメッシュも、病院 1 まで 70 分になる
+  nearestByCondition: everyCondition({
+    timeMin: new Float32Array(rows.length).fill(70),
+    distanceKm: new Float32Array(rows.length).fill(35),
+    idx: new Int16Array(rows.length).fill(1),
+  }),
 });
 
 // 総所要時間の列は、本物の関数に作らせる
-const tableOf = (rows: readonly Row[]): MeshTable => meshTableOf(baseOf(rows));
+const tableOf = (rows: readonly Row[]): MeshTable => meshTableOf(baseOf(rows), "any");
 
 const OPTIONS: CrossfilterOptions = {
   scatterX: "fire",
   scatterY: "change",
-  weightByPop: false,
+  weight: "mesh",
   thresholdVar: "fire",
   thresholdMin: 20,
   facilityCounts: { fire: 3, medical: 2 },
@@ -71,6 +80,7 @@ const ROWS: readonly Row[] = [
     pop: 100,
     change: -10,
     aging: 30,
+    demand: 12,
     fire: 5,
     fireIdx: 0,
     medical: 10,
@@ -82,6 +92,7 @@ const ROWS: readonly Row[] = [
     pop: 50,
     change: -40,
     aging: 45,
+    demand: 6,
     fire: 15,
     fireIdx: 0,
     medical: 30,
@@ -93,6 +104,7 @@ const ROWS: readonly Row[] = [
     pop: 20,
     change: -60,
     aging: 60,
+    demand: 2,
     fire: 25,
     fireIdx: 1,
     medical: 8,
@@ -104,6 +116,7 @@ const ROWS: readonly Row[] = [
     pop: 5,
     change: -100,
     aging: Number.NaN,
+    demand: Number.NaN,
     fire: 45,
     fireIdx: 2,
     medical: 50,
@@ -136,10 +149,18 @@ describe("totalMinOf と meshTableOf", () => {
 
   it("メッシュの表は、もとの列と同じ配列を指し、総所要時間の列を足す", () => {
     const base = baseOf(ROWS);
-    const table = meshTableOf(base);
+    const table = meshTableOf(base, "any");
     expect(table.pop).toBe(base.pop);
     expect(table.nearest).toBe(base.nearest);
     expect(Array.from(table.totalMin)).toEqual(Array.from(totalMinOf(base.nearest)));
+  });
+
+  it("傷病を選ぶと、病院までの時間と総所要時間が、その傷病に対応する病院でのものになる", () => {
+    const base = baseOf(ROWS);
+    const table = meshTableOf(base, "stroke");
+    expect(table.nearest.fire).toBe(base.nearest.fire);
+    expect(table.nearest.medical).toBe(base.nearestByCondition.stroke);
+    expect(Array.from(table.totalMin)).toEqual([95, 105, 115, 135]);
   });
 });
 
@@ -360,10 +381,25 @@ describe("crossfilter", () => {
   });
 
   it("人口で数えると、棒の合計が人口になる", () => {
-    const r = crossfilter(DATA, NO_CLAUSES, { ...OPTIONS, weightByPop: true });
+    const r = crossfilter(DATA, NO_CLAUSES, { ...OPTIONS, weight: "pop" });
     expect(sum(r.hist.fire.all)).toBe(175);
     expect(sum(r.hist.total.all)).toBe(175);
     expect(sum(r.hist.aging.all)).toBe(170);
+  });
+
+  it("推計搬送人員で数えると、棒の合計が推計搬送人員になり、値のないメッシュは足さない", () => {
+    const r = crossfilter(DATA, NO_CLAUSES, { ...OPTIONS, weight: "demand" });
+    expect(sum(r.hist.fire.all)).toBe(20);
+    expect(sum(r.hist.demand.all)).toBe(20);
+    expect(r.hist.demand.missing).toBe(1);
+  });
+
+  it("推計搬送人員を、全体、条件を満たす分、そのうちしきい値以上の分に分けて足す", () => {
+    const r = crossfilter(DATA, NO_CLAUSES, OPTIONS);
+    expect([r.totalDemand, r.demand, r.demandOver]).toEqual([20, 20, 2]);
+    // 消防から 20 分以上の2つは、2 人と、値なし
+    const far = crossfilter(DATA, fireAtLeast20, OPTIONS);
+    expect([far.totalDemand, far.demand, far.demandOver]).toEqual([20, 2, 2]);
   });
 
   it("時間の値がない表では、時間の棒が空になり、しきい値以上の人口は 0 になる", () => {
@@ -415,6 +451,7 @@ const rowArb: fc.Arbitrary<Row> = fc.record({
   pop: fc.integer({ min: 0, max: 5000 }),
   change: fc.oneof(fc.integer({ min: -100, max: 60 }), fc.constant(Number.NaN)),
   aging: fc.oneof(fc.integer({ min: 0, max: 100 }), fc.constant(Number.NaN)),
+  demand: fc.oneof(fc.integer({ min: 0, max: 500 }), fc.constant(Number.NaN)),
   fire: timeArb,
   fireIdx: fc.integer({ min: -1, max: 2 }),
   medical: timeArb,
@@ -437,6 +474,7 @@ const clausesArb: fc.Arbitrary<Clauses> = fc.record({
     pop: rangeArb("pop"),
     change: rangeArb("change"),
     aging: rangeArb("aging"),
+    demand: rangeArb("demand"),
   }),
   scatter: fc.constant(null),
   geo: fc.option(fc.constant({ west: 137.5, east: 138.5, south: 35.5, north: 36.5 }), {
@@ -487,6 +525,9 @@ describe("crossfilter（性質）", () => {
         expect(r.count).toBe(expected.filter(Boolean).length);
         expect(r.pop).toBe(sum(rows.map((row, i) => (expected[i] === true ? row.pop : 0))));
         expect(r.totalPop).toBe(sum(rows.map((row) => row.pop)));
+        const demands = rows.map((row) => (Number.isNaN(row.demand) ? 0 : row.demand));
+        expect(r.demand).toBe(sum(demands.map((d, i) => (expected[i] === true ? d : 0))));
+        expect(r.totalDemand).toBe(sum(demands));
       }),
     );
   });

@@ -2,12 +2,7 @@
 
 import type { ReactNode } from "react";
 import { study, useStudyHover, useStudyStore } from "../../app/study-20/instance";
-import {
-  FACILITY_KIND_LABELS,
-  FACILITY_KIND_NOUNS,
-  FACILITY_KINDS,
-  isFacilityKind,
-} from "../../core/study-20/data";
+import { FACILITY_KIND_LABELS, FACILITY_KINDS, isFacilityKind } from "../../core/study-20/data";
 import {
   rankKindOf,
   toggleFacility,
@@ -24,11 +19,12 @@ import {
   VARS,
   type VarKey,
   valuePosition,
+  varLabel,
 } from "../../core/study-20/vars";
 import { Heatmap } from "../charts/Heatmap";
 import { Histogram } from "../charts/Histogram";
 import { RankBars } from "../charts/RankBars";
-import { formatCount, kpis, markerAt, rankRows } from "./view";
+import { formatCount, kpis, markerAt, nearestLabel, rankRows, WEIGHT_UNIT_LABELS } from "./view";
 
 /** 施設ごとの棒に並べる行の数 */
 const RANK_LIMIT = 8;
@@ -76,24 +72,29 @@ const Kpis = () => {
   );
 };
 
-type VarHistogramProps = { readonly varKey: VarKey };
+type VarHistogramProps = {
+  readonly varKey: VarKey;
+  /** 幅の狭い段に置くので、見出しを短い名前にする */
+  readonly narrow?: boolean;
+};
 
-const VarHistogram = ({ varKey }: VarHistogramProps) => {
+const VarHistogram = ({ varKey, narrow = false }: VarHistogramProps) => {
   const data = useStudyStore((s) => s.data);
   const result = useStudyStore((s) => s.result);
   const selection = useStudyStore((s) => s.state.clauses.ranges[varKey]);
-  const weightByPop = useStudyStore((s) => s.state.settings.weightByPop);
+  const weight = useStudyStore((s) => s.state.settings.weight);
+  const condition = useStudyStore((s) => s.state.settings.condition);
   const thresholdMin = useStudyStore((s) => s.state.settings.thresholdMin);
   const hoverMesh = useStudyHover((s) => s.mesh);
   if (data === null || result === null) return null;
   const def = VARS[varKey];
-  const { label } = def;
+  const label = varLabel(varKey, condition);
   const { all, pass, missing } = result.hist[varKey];
   const isTime = isTimeVar(varKey);
   const empty = isTimeVar(varKey) && !data.hasTime[varKey];
   return (
     <Panel
-      title={`${label}（${def.unit}）`}
+      title={`${narrow ? def.shortLabel : label}（${def.unit}）`}
       aside={
         missing > 0 &&
         !empty && (
@@ -112,7 +113,7 @@ const VarHistogram = ({ varKey }: VarHistogramProps) => {
           study.update((s) => ({ ...s, clauses: withRange(s.clauses, varKey, range) }))
         }
         xTicks={AXIS_TICKS[varKey]}
-        formatY={weightByPop ? formatPeople : formatCount}
+        formatY={weight === "mesh" ? formatCount : formatPeople}
         marker={markerAt(data.table, varKey, hoverMesh)}
         refLine={
           isTime && !empty
@@ -171,7 +172,7 @@ const Scatter = () => {
     <Panel
       title="組み合わせ"
       aside={
-        <div className="flex shrink-0 gap-2">
+        <div className="flex min-w-0 max-w-full gap-2">
           <AxisSelect
             label="横"
             value={scatterX}
@@ -212,7 +213,7 @@ const FacilityRank = () => {
   const facilities = useStudyStore((s) => s.facilitiesByKind[kind]);
   const selected = useStudyStore((s) => s.state.clauses.facilities[kind]);
   if (data === null || result === null) return null;
-  const title = `最寄りの${FACILITY_KIND_NOUNS[kind]}ごとの人口`;
+  const title = `${nearestLabel(kind, settings.condition)}ごとの人口`;
   return (
     <Panel
       title={title}
@@ -243,7 +244,13 @@ const FacilityRank = () => {
       {data.hasTime[kind] ? (
         <RankBars
           label={title}
-          rows={rankRows(facilities, result.facilities[kind].pop, selected ?? [], RANK_LIMIT)}
+          rows={rankRows(
+            facilities,
+            result.facilities[kind].pop,
+            selected ?? [],
+            RANK_LIMIT,
+            settings.condition,
+          )}
           onToggle={(idx) =>
             study.update((s) => ({ ...s, clauses: toggleFacility(s.clauses, { kind, idx }) }))
           }
@@ -259,7 +266,7 @@ const FacilityRank = () => {
 
 /** グラフの読み方。薄い色と濃い色の意味と、数えているものを、グラフの上に1回だけ書く */
 const ChartLegend = () => {
-  const weightByPop = useStudyStore((s) => s.state.settings.weightByPop);
+  const weight = useStudyStore((s) => s.state.settings.weight);
   return (
     <p className="flex flex-wrap items-center gap-x-3 px-1 text-oln-14N-100 text-solid-gray-600">
       <span className="flex items-center gap-1">
@@ -270,7 +277,7 @@ const ChartLegend = () => {
         <span className="size-3 bg-blue-900" aria-hidden={true} />
         ほかのグラフと地図の条件を満たす分
       </span>
-      <span>数えているもの：{weightByPop ? "人口（人）" : "メッシュの数"}</span>
+      <span>数えているもの：{WEIGHT_UNIT_LABELS[weight]}</span>
     </p>
   );
 };
@@ -288,9 +295,10 @@ export const ChartsPanel = () => (
       <TimeHistogram />
       <VarHistogram varKey="pop" />
     </div>
-    <div className="grid min-h-0 grid-cols-2 gap-2">
-      <VarHistogram varKey="change" />
-      <VarHistogram varKey="aging" />
+    <div className="grid min-h-0 grid-cols-3 gap-2">
+      <VarHistogram varKey="change" narrow={true} />
+      <VarHistogram varKey="aging" narrow={true} />
+      <VarHistogram varKey="demand" narrow={true} />
     </div>
     <div className="grid min-h-0 grid-cols-2 gap-2">
       <Scatter />
